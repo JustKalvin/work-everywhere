@@ -133,7 +133,9 @@ public class ConsoleActivity extends Activity {
         menu.setEnabled(ready);
         TerminalSession s = current();
         String mode = s == null ? "" : service.modes.get(selected);
-        browser.setVisibility(("chatgpt".equals(mode) || "github".equals(mode)) ? View.VISIBLE : View.GONE);
+        boolean deviceLogin = "agent".equals(mode) && s.isRunning()
+            && "Work Everywhere device login".equals(s.getTitle());
+        browser.setVisibility(("chatgpt".equals(mode) || "github".equals(mode) || deviceLogin) ? View.VISIBLE : View.GONE);
         if (s == null) heading.setText(ready ? "Pilih Sesi untuk memulai" :
             service != null && service.error != null ? service.error : "Menyiapkan terminal ARM64…");
         else {
