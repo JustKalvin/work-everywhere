@@ -1,4 +1,5 @@
 """Exercise the on-device login-free terminal diagnostics through the APK UI."""
+import argparse
 import os
 import re
 import shutil
@@ -16,7 +17,8 @@ def shell(*args):
 
 
 def nodes():
-    xml = shell("uiautomator", "dump", "/dev/tty")
+    # MIUI writes the hierarchy to the controlling terminal, separately from stdout.
+    xml = shell("-tt", "uiautomator", "dump", "/dev/tty")
     start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start == -1 or end == -1:
         return []
@@ -40,11 +42,15 @@ def tap(label):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manual", action="store_true", help="Wait for the user to select Sesi → Periksa CLI on the phone")
+    args = parser.parse_args()
     if subprocess.run([adb, "shell", "pm", "path", package], capture_output=True).returncode:
         raise SystemExit("Install the signed Work Everywhere APK first")
-    shell("am", "start", "-W", "-n", package + "/dev.workeverywhere.ConsoleActivity")
-    tap("Sesi")
-    tap("Periksa CLI")
+    if not args.manual:
+        shell("am", "start", "-W", "--activity-reorder-to-front", "-n", package + "/dev.workeverywhere.ConsoleActivity")
+        tap("Sesi")
+        tap("Periksa CLI")
     expected = ("GNU bash", "git version", "gh version", "codex-cli", "ripgrep")
     wait_for(lambda n: all(s in n.get("content-desc", "") for s in expected))
     print("PASS: Bash, Git, gh, Codex, and ripgrep launched in the on-device PTY.")
