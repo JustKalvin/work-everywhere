@@ -24,6 +24,13 @@ public class SessionService extends Service {
     boolean ready;
     String error;
     Runnable listener;
+    CodexBrowserLogin login;
+    java.net.URI authorizationPage;
+    boolean openAuthorizationPage;
+    String loginStatus;
+    int sessionAfterLogin;
+    private File pendingAgentFolder;
+    private final Runnable loginExpired = () -> cancelLogin("Login kedaluwarsa. Pilih Login ChatGPT untuk mencoba lagi.");
 
     public class LocalBinder extends Binder {
         SessionService service() { return SessionService.this; }
@@ -104,6 +111,66 @@ public class SessionService extends Service {
 
     private void changed() { if (listener != null) listener.run(); }
 
+    void signIn(File agentFolder) {
+        if (login != null) {
+            if (pendingAgentFolder == null) pendingAgentFolder = agentFolder;
+            openAuthorizationPage = authorizationPage != null;
+            changed();
+            return;
+        }
+        pendingAgentFolder = agentFolder;
+        loginStatus = "Memeriksa akun ChatGPT…";
+        CodexBrowserLogin attempt = login = new CodexBrowserLogin();
+        changed();
+        main.postDelayed(loginExpired, 10 * 60 * 1000L);
+        new Thread(() -> {
+            ProcessBuilder server = new ProcessBuilder(new File(runtime.prefix, "bin/codex").getPath(), "app-server", "--stdio");
+            server.directory(runtime.home);
+            server.redirectError(new File("/dev/null"));
+            server.environment().clear();
+            for (String pair : runtime.environment()) {
+                int sep = pair.indexOf('=');
+                server.environment().put(pair.substring(0, sep), pair.substring(sep + 1));
+            }
+            try {
+                attempt.run(server, url -> main.post(() -> {
+                    if (login != attempt) return;
+                    authorizationPage = url;
+                    openAuthorizationPage = true;
+                    loginStatus = "Selesaikan login ChatGPT di browser.";
+                    changed();
+                }));
+                main.post(() -> {
+                    if (login != attempt) return;
+                    File folder = pendingAgentFolder;
+                    resetLogin();
+                    loginStatus = folder == null ? "Sudah masuk ke ChatGPT. Pilih Buka Codex." : null;
+                    if (folder != null) sessionAfterLogin = open("agent", folder);
+                    changed();
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    if (login == attempt) cancelLogin("Login belum berhasil. Pilih Login ChatGPT untuk mencoba lagi.");
+                });
+            }
+        }, "codex-browser-login").start();
+    }
+
+    private void resetLogin() {
+        main.removeCallbacks(loginExpired);
+        login = null;
+        authorizationPage = null;
+        openAuthorizationPage = false;
+        pendingAgentFolder = null;
+    }
+
+    void cancelLogin(String status) {
+        if (login != null) login.cancel();
+        resetLogin();
+        loginStatus = status;
+        changed();
+    }
+
     void submitted(int id) {
         TerminalSession session = sessions.get(id);
         if (session != null && session.isRunning() && "agent".equals(modes.get(id))) {
@@ -158,6 +225,7 @@ public class SessionService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) { return START_NOT_STICKY; }
     @Override public void onDestroy() {
+        cancelLogin(null);
         if (observer != null) observer.stopWatching();
         for (TerminalSession s : sessions.values()) if (s.isRunning()) s.finishIfRunning();
         if (wake != null && wake.isHeld()) wake.release();

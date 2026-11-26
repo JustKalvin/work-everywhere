@@ -19,6 +19,7 @@ public class ConsoleActivity extends Activity {
     SessionService service;
     int selected;
     boolean bound;
+    boolean resumed;
     final Runnable refreshBranch = new Runnable() {
         public void run() {
             if (current() != null && "agent".equals(service.modes.get(selected))) refreshContext(selected);
@@ -131,11 +132,16 @@ public class ConsoleActivity extends Activity {
     private void render() {
         boolean ready = service != null && service.ready;
         menu.setEnabled(ready);
+        if (service != null && service.sessionAfterLogin != 0) {
+            int id = service.sessionAfterLogin;
+            service.sessionAfterLogin = 0;
+            select(id);
+            return;
+        }
         TerminalSession s = current();
         String mode = s == null ? "" : service.modes.get(selected);
-        boolean deviceLogin = "agent".equals(mode) && s.isRunning()
-            && "Work Everywhere device login".equals(s.getTitle());
-        browser.setVisibility(("chatgpt".equals(mode) || "github".equals(mode) || deviceLogin) ? View.VISIBLE : View.GONE);
+        boolean waiting = service != null && service.authorizationPage != null;
+        browser.setVisibility((waiting || "github".equals(mode)) ? View.VISIBLE : View.GONE);
         if (s == null) heading.setText(ready ? "Pilih Sesi untuk memulai" :
             service != null && service.error != null ? service.error : "Menyiapkan terminal ARM64…");
         else {
@@ -144,19 +150,40 @@ public class ConsoleActivity extends Activity {
             if ("diagnostics".equals(mode) && !s.isRunning() && s.getEmulator() != null)
                 terminal.setContentDescription(s.getEmulator().getScreen().getTranscriptText());
         }
+        if (service != null && service.loginStatus != null) heading.setText(service.loginStatus);
+        if (resumed && waiting && service.openAuthorizationPage) {
+            service.openAuthorizationPage = false;
+            openBrowser();
+        }
     }
     private void openBrowser() {
-        String url = "github".equals(service.modes.get(selected)) ? "https://github.com/login/device" : "https://auth.openai.com/codex/device";
-        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        String url = service.authorizationPage == null ? "https://github.com/login/device" : service.authorizationPage.toString();
+        try {
+            Intent page = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
+            android.content.pm.ResolveInfo browserApp = getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            if (browserApp != null && !"android".equals(browserApp.activityInfo.packageName)) {
+                Intent preferred = new Intent(page).setPackage(browserApp.activityInfo.packageName);
+                if (preferred.resolveActivity(getPackageManager()) != null) page = preferred;
+            }
+            startActivity(page);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "Aktifkan browser di HP, lalu ketuk Buka login.", Toast.LENGTH_LONG).show();
+        }
     }
     private void showMenu() {
         List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Login ChatGPT", "Login GitHub", "Periksa CLI"));
         List<Integer> ids = new ArrayList<>(service.sessions.keySet());
         for (int id : ids) names.add(service.label(id));
+        if (service.login != null) names.add("Batalkan login ChatGPT");
         new AlertDialog.Builder(this).setTitle("Sesi terminal").setItems(names.toArray(new String[0]), (dialog, which) -> {
             if (which == 0) chooseDirectory(service.runtime.projects);
             else if (which <= 3) start(new String[]{"", "chatgpt", "github", "diagnostics"}[which], service.runtime.projects);
-            else select(ids.get(which - 4));
+            else if (which < 4 + ids.size()) {
+                if (service.login == null) service.loginStatus = null;
+                select(ids.get(which - 4));
+            } else service.cancelLogin("Login dibatalkan.");
         }).show();
     }
     private void chooseDirectory(File base) {
@@ -171,13 +198,23 @@ public class ConsoleActivity extends Activity {
             if (n == 0) start("agent", base); else chooseDirectory(folders[n - 1]);
         }).show();
     }
-    private void start(String mode, File dir) { select(service.open(mode, dir)); }
+    private void start(String mode, File dir) {
+        if ("agent".equals(mode) || "chatgpt".equals(mode)) {
+            service.signIn("agent".equals(mode) ? dir : null);
+        } else {
+            if (service.login == null) service.loginStatus = null;
+            select(service.open(mode, dir));
+        }
+    }
 
     @Override public void onResume() {
         super.onResume();
+        resumed = true;
+        render();
         main.post(refreshBranch);
     }
     @Override public void onPause() {
+        resumed = false;
         main.removeCallbacks(refreshBranch);
         super.onPause();
     }
