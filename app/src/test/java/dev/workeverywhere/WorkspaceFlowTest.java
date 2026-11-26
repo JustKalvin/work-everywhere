@@ -82,11 +82,87 @@ public class WorkspaceFlowTest {
     public static class RecordingService extends SessionService {
         final java.util.List<File> requested = new java.util.ArrayList<>();
         @Override void signIn(File folder) { requested.add(folder); }
-        @Override int open(String mode, File folder) {
+        @Override int open(String mode, File folder, String repo, AgentSection owner) {
             int id = folders.size() + 2;
             folders.put(id, folder);
             modes.put(id, mode);
+            owners.put(id, owner);
             return id;
+        }
+    }
+
+    @Test public void pickerScopesUtilitiesFoldersAndSessionsAndBackKeepsThemAvailable() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
+        try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
+            ConsoleActivity activity = controller.get();
+            assertTrue(activity.picker.isShown());
+            assertFalse(activity.menu.isShown());
+            RecordingService service = Robolectric.buildService(RecordingService.class).get();
+            service.runtime = new RuntimeFiles(activity);
+            service.ready = true;
+            activity.service = service;
+            int codex = service.open("diagnostics",service.runtime.projects,"",AgentSection.CODEX);
+            int claude = service.open("github",service.runtime.projects,"",AgentSection.CLAUDE);
+            for (AgentSection agent : AgentSection.values()) {
+                Button card = (Button)activity.picker.getChildAt(agent.ordinal());
+                assertEquals(agent.title,card.getText());
+                card.performClick();
+                assertEquals(agent.folderAction,activity.dataFolder.getText());
+                activity.dataFolder.performClick();
+                Intent data = shadowOf(activity).getNextStartedActivity();
+                assertEquals(AgentFolderActivity.class.getName(),data.getComponent().getClassName());
+                assertEquals(agent.mode,data.getStringExtra(AgentFolderActivity.AGENT));
+                activity.menu.performClick();
+                ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
+                int own = agent == AgentSection.CODEX ? codex : claude;
+                int other = agent == AgentSection.CODEX ? claude : codex;
+                waitForEntry(menu,service.label(own));
+                for (int i=0; i<menu.getCount(); i++) assertNotEquals(service.label(other),menu.getItemAtPosition(i));
+                clickEntry(menu,service.label(own));
+                activity.menu.performClick();
+                clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Back to menu");
+                assertTrue(activity.picker.isShown());
+                assertEquals(2,service.folders.size());
+            }
+            activity.onNewIntent(new Intent().putExtra(SessionService.SESSION,claude));
+            assertEquals(AgentSection.CLAUDE,activity.section);
+            assertEquals(claude,activity.selected);
+            service.sessionAfterLogin = codex;
+            activity.onResume();
+            assertEquals(claude,activity.selected);
+        }
+    }
+
+    @Test public void agentFolderButtonsBrowseTheRealPrivateTreesAndPreviewText() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        RuntimeFiles runtime = new RuntimeFiles(app);
+        for (AgentSection agent : AgentSection.values()) {
+            String fileName = agent.title + ".txt";
+            File config = new File(runtime.home, agent.folder);
+            File sessions = new File(config, "sessions");
+            Files.createDirectories(sessions.toPath());
+            Files.write(new File(sessions,fileName).toPath(), "Percakapan tersimpan".getBytes("UTF-8"));
+            Intent intent = new Intent(app,AgentFolderActivity.class).putExtra(AgentFolderActivity.AGENT,agent.mode);
+            try (ActivityController<AgentFolderActivity> controller = Robolectric.buildActivity(AgentFolderActivity.class,intent).setup()) {
+                AgentFolderActivity activity = controller.get();
+                ViewGroup content = activity.findViewById(android.R.id.content);
+                LinearLayout screen = (LinearLayout)content.getChildAt(0);
+                ListView files = (ListView)screen.getChildAt(3);
+                clickEntry(files,"sessions/");
+                clickEntry(files,fileName);
+                ScrollView document = (ScrollView)screen.getChildAt(4);
+                for (int i=0; i<200 && !document.isShown(); i++) {
+                    shadowOf(Looper.getMainLooper()).idle();
+                    Thread.sleep(10);
+                }
+                assertEquals("Percakapan tersimpan",((TextView)document.getChildAt(0)).getText().toString());
+                activity.onBackPressed();
+                waitForEntry(files,fileName);
+                activity.onBackPressed();
+                waitForEntry(files,"sessions/");
+                assertEquals("~/" + agent.folder,((TextView)screen.getChildAt(1)).getText().toString());
+            }
         }
     }
 
@@ -99,7 +175,7 @@ public class WorkspaceFlowTest {
             service.runtime = new RuntimeFiles(activity);
             service.ready = true;
             activity.service = service;
-            activity.menu.setEnabled(true);
+            activity.picker.getChildAt(AgentSection.CLAUDE.ordinal()).performClick();
             activity.menu.performClick();
             clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Buka Claude Code");
             clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Folder HP");
@@ -152,7 +228,7 @@ public class WorkspaceFlowTest {
             RecordingService service = Robolectric.buildService(RecordingService.class).get();
             service.ready = true;
             activity.service = service;
-            activity.menu.setEnabled(true);
+            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.menu.performClick();
             ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
             for (int i = 0; i < menu.getCount(); i++) assertNotEquals("Login ChatGPT", menu.getItemAtPosition(i));
@@ -165,6 +241,7 @@ public class WorkspaceFlowTest {
             activity.selected = 7;
             service.folders.put(7, folder);
             service.modes.put(7, "agent");
+            service.owners.put(7, AgentSection.CODEX);
             for (int i = 0; i < 2; i++) {
                 activity.menu.performClick();
                 clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Sesi baru di folder ini");
@@ -179,6 +256,7 @@ public class WorkspaceFlowTest {
         try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
             ConsoleActivity activity = controller.get();
             SessionService service = Robolectric.buildService(SessionService.class).get();
+            service.ready = true;
             service.wake = app.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "test:session");
             File folder = Files.createTempDirectory("shared-workspace").toFile();
             File readme = new File(folder, "README.md");
@@ -187,8 +265,10 @@ public class WorkspaceFlowTest {
                 service.sessions.put(id, new TerminalSession("bash", folder.getPath(), new String[0], new String[0], 80, null));
                 service.folders.put(id, folder);
                 service.modes.put(id, "agent");
+                service.owners.put(id, AgentSection.CODEX);
             }
             activity.service = service;
+            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = 8;
             activity.menu.setEnabled(true);
             for (int choice : new int[]{DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_POSITIVE}) {

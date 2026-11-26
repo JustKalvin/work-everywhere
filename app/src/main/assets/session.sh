@@ -16,8 +16,11 @@ case "$1" in
         bash --version | head -1
         git --version
         gh --version | head -1
-        codex --version
-        if [[ -x "$PREFIX/bin/claude" ]]; then bash "$PREFIX/bin/claude" --installed-version; fi
+        if [[ "${4:-agent}" == claude ]]; then
+            bash "$PREFIX/bin/claude" --installed-version
+        else
+            codex --version
+        fi
         rg --version | head -1
         ;;
     clone)
@@ -28,7 +31,7 @@ case "$1" in
             exit 1
         fi
         git clone -- "https://github.com/$3.git" "$target"
-        printf '\nRepo tersimpan di %s/%s\nKetuk Buka folder, pilih Codex atau Claude Code, lalu pilih repo ini.\n' "$PWD" "$target"
+        printf '\nRepo tersimpan di %s/%s\nBuka folder kerja dengan agent yang dipilih, lalu pilih repo ini.\n' "$PWD" "$target"
         ;;
     agent)
         # The PTY can still launch Bash after a failed chdir (for example, if an SD card was removed).

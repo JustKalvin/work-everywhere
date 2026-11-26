@@ -22,11 +22,14 @@ public class ConsoleActivity extends Activity {
     private String pendingPhoneFolder;
     private String pendingCloneRepo;
     private String pendingAgentMode = "agent";
+    AgentSection section;
     TerminalView terminal;
-    LinearLayout home;
-    TextView heading, subtitle, homeStatus;
+    ScrollView home;
+    LinearLayout picker, workspace;
+    TextView heading, subtitle, homeStatus, homeTitle;
     HorizontalScrollView keys;
-    Button menu, browser, keyboard, openFolder, cloneRepo;
+    Button menu, browser, keyboard, openFolder, cloneRepo, dataFolder;
+    ChatStyle style;
     SessionService service;
     int selected;
     boolean bound;
@@ -55,10 +58,12 @@ public class ConsoleActivity extends Activity {
             pendingPhoneFolder = state.getString("pendingPhoneFolder");
             pendingCloneRepo = state.getString("pendingCloneRepo");
             pendingAgentMode = state.getString("pendingAgentMode", "agent");
+            section = AgentSection.fromMode(state.getString("section"));
+            selected = state.getInt("selected");
         }
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
-        ChatStyle style = new ChatStyle(this);
+        style = new ChatStyle(this);
         screen.setBackgroundColor(style.bg);
         getWindow().setStatusBarColor(style.bg);
         getWindow().setNavigationBarColor(style.bg);
@@ -91,31 +96,49 @@ public class ConsoleActivity extends Activity {
         screen.addView(bar);
         View rule = new View(this); rule.setBackgroundColor(style.border);
         screen.addView(rule,new LinearLayout.LayoutParams(-1,style.dp(1)));
-        home = new LinearLayout(this);
-        home.setOrientation(LinearLayout.VERTICAL);
-        home.setGravity(Gravity.CENTER);
-        home.setPadding(style.dp(16),0,style.dp(16),0);
-        home.addView(style.mark(60));
-        TextView title = style.text(32,style.ink);
-        title.setText("Mulai dari folder kerja");
-        title.setTypeface(Typeface.SERIF);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0,style.dp(16),0,style.dp(18));
-        home.addView(title);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER);
-        openFolder = style.button("Buka folder",true,v -> new AlertDialog.Builder(this).setTitle("Pilih agent")
-            .setItems(new String[]{"Codex", "Claude Code"}, (dialog, index) -> chooseWorkspace(index == 0 ? "agent" : "claude")).show());
-        cloneRepo = style.button("Clone repo",false,v -> pickPhoneFolder(true, "agent"));
-        actions.addView(openFolder,new LinearLayout.LayoutParams(-2,style.dp(48)));
-        LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(-2,style.dp(48));
-        second.leftMargin = style.dp(8);
-        actions.addView(cloneRepo,second);
-        home.addView(actions);
+        home = new ScrollView(this);
+        home.setFillViewport(true);
+        LinearLayout landing = new LinearLayout(this);
+        landing.setOrientation(LinearLayout.VERTICAL);
+        landing.setGravity(Gravity.CENTER);
+        landing.setPadding(style.dp(22),style.dp(24),style.dp(22),style.dp(24));
+        home.addView(landing);
+        ImageView robot = new ImageView(this);
+        robot.setImageResource(com.termux.view.R.drawable.launcher_robot);
+        robot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        landing.addView(robot, new LinearLayout.LayoutParams(style.dp(88),style.dp(88)));
+        homeTitle = style.text(32,style.ink);
+        homeTitle.setTypeface(Typeface.SERIF);
+        homeTitle.setGravity(Gravity.CENTER);
+        homeTitle.setPadding(0,style.dp(12),0,style.dp(24));
+        landing.addView(homeTitle);
+        picker = new LinearLayout(this);
+        landing.addView(picker, new LinearLayout.LayoutParams(-1,-2));
+        for (AgentSection agent : AgentSection.values()) {
+            Button card = style.button(agent.title,true,v -> enterSection(agent));
+            card.setBackground(style.touch(agent.color(style),22,0));
+            card.setTextSize(20);
+            card.setMinHeight(style.dp(124));
+            LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(0,-1,1);
+            if (picker.getChildCount() > 0) side.setMarginStart(style.dp(10));
+            picker.addView(card,side);
+        }
+        workspace = new LinearLayout(this);
+        workspace.setOrientation(LinearLayout.VERTICAL);
+        landing.addView(workspace,new LinearLayout.LayoutParams(-1,-2));
+        openFolder = style.button("Buka folder kerja",true,v -> chooseWorkspace(section.mode));
+        cloneRepo = style.button("Clone repo",false,v -> pickPhoneFolder(true,section.mode));
+        dataFolder = style.button("",false,v -> openDataFolder());
+        for (Button action : new Button[]{openFolder,cloneRepo,dataFolder}) {
+            LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1,-2);
+            row.bottomMargin = style.dp(8);
+            action.setMinHeight(style.dp(52));
+            workspace.addView(action,row);
+        }
         homeStatus = style.text(14,style.muted);
         homeStatus.setPadding(0,style.dp(12),0,0);
         homeStatus.setGravity(Gravity.CENTER);
-        home.addView(homeStatus);
+        landing.addView(homeStatus);
         screen.addView(home,new LinearLayout.LayoutParams(-1,0,1));
         terminal = new TerminalView(this, null);
         terminal.setFocusableInTouchMode(true);
@@ -127,8 +150,8 @@ public class ConsoleActivity extends Activity {
         keys.setHorizontalScrollBarEnabled(false);
         LinearLayout keyRow = new LinearLayout(this);
         keys.addView(keyRow);
-        String[] labels = {"/", "$", "Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
-        String[] seq = {"/", "$", "\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
+        String[] labels = {"Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
+        String[] seq = {"\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
         for (int i=0; i<labels.length; i++) {
             String input = seq[i];
             Button key = style.button(labels[i], false, v -> {
@@ -144,6 +167,7 @@ public class ConsoleActivity extends Activity {
         }
         screen.addView(keys);
         setContentView(screen);
+        displaySection();
         render();
         Intent intent = new Intent(this, SessionService.class);
         startForegroundService(intent);
@@ -163,17 +187,46 @@ public class ConsoleActivity extends Activity {
     @Override public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (service != null) selectRequested(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && !intent.hasExtra(SessionService.SESSION)) enterSection(null);
+        else if (service != null) selectRequested(intent);
     }
     private void selectRequested(Intent intent) {
-        int id = intent.getIntExtra(SessionService.SESSION, 0);
-        if (!service.folders.containsKey(id)) id = getPreferences(0).getInt("selected", 0);
+        int id = intent.getIntExtra(SessionService.SESSION, selected);
+        intent.removeExtra(SessionService.SESSION);
         if (service.folders.containsKey(id)) select(id);
-        else render();
+        else enterSection(section);
+    }
+    private void enterSection(AgentSection next) {
+        selected = 0;
+        section = next;
+        displaySection();
+        render();
+    }
+    private void displaySection() {
+        picker.setVisibility(section == null ? View.VISIBLE : View.GONE);
+        workspace.setVisibility(section == null ? View.GONE : View.VISIBLE);
+        menu.setVisibility(section == null ? View.GONE : View.VISIBLE);
+        homeTitle.setText(section == null ? "Pilih agent" : section.title);
+        int accent = section == null ? style.ink : section.color(style);
+        homeTitle.setTextColor(accent);
+        heading.setTextColor(accent);
+        if (section != null) {
+            openFolder.setBackground(style.touch(accent,16,0));
+            dataFolder.setText(section.folderAction);
+        }
+    }
+    private void openDataFolder() {
+        startActivity(new Intent(this, AgentFolderActivity.class).putExtra(AgentFolderActivity.AGENT, section.mode));
+    }
+    @Override public void onBackPressed() {
+        if (selected != 0) enterSection(section);
+        else if (section != null) enterSection(null);
+        else super.onBackPressed();
     }
     private void select(int id) {
         selected = id;
-        getPreferences(0).edit().putInt("selected", id).apply();
+        section = service.owners.get(id);
+        displaySection();
         contextLabel = "";
         render();
         if (current() != null) {
@@ -212,17 +265,17 @@ public class ConsoleActivity extends Activity {
     private void render() {
         redrawPending = false;
         boolean ready = service != null && service.ready;
-        menu.setEnabled(ready);
         if (ready && pendingPhoneFolder != null) {
             File folder = new File(pendingPhoneFolder);
             String repo = pendingCloneRepo;
             pendingPhoneFolder = null;
             pendingCloneRepo = null;
             if (PhoneFolderActivity.isUsable(folder)) {
+                section = AgentSection.fromMode(pendingAgentMode);
+                displaySection();
                 if (repo == null) start(pendingAgentMode, folder);
                 else {
-                    if (service.login == null) service.loginStatus = null;
-                    select(service.open("clone", folder, repo));
+                    select(service.open("clone", folder, repo, section));
                 }
                 return;
             }
@@ -231,14 +284,17 @@ public class ConsoleActivity extends Activity {
         if (service != null && service.sessionAfterLogin != 0) {
             int id = service.sessionAfterLogin;
             service.sessionAfterLogin = 0;
-            select(id);
-            return;
+            if (section == AgentSection.CODEX && service.folders.containsKey(id)) {
+                select(id);
+                return;
+            }
         }
         TerminalSession s = current();
         boolean shell = s != null;
         home.setVisibility(shell ? View.GONE : View.VISIBLE);
         openFolder.setEnabled(ready);
         cloneRepo.setEnabled(ready);
+        dataFolder.setEnabled(ready);
         terminal.setVisibility(shell ? View.VISIBLE : View.GONE);
         keys.setVisibility(shell ? View.VISIBLE : View.GONE);
         if (s == null && terminal.attachSession(null)) {
@@ -248,12 +304,14 @@ public class ConsoleActivity extends Activity {
         }
         keyboard.setVisibility(s != null && s.isRunning() ? View.VISIBLE : View.GONE);
         String mode = s == null ? "" : service.modes.get(selected);
-        boolean waiting = service != null && service.authorizationPage != null;
+        boolean waiting = section == AgentSection.CODEX && service != null && service.authorizationPage != null;
         boolean claudeBrowser = service != null && service.claudeLoginPages.containsKey(selected);
         browser.setVisibility((waiting || claudeBrowser || "github".equals(mode)) ? View.VISIBLE : View.GONE);
-        String note = service == null ? null : service.loginStatus != null ? service.loginStatus : service.error;
+        String note = service == null ? null : service.error;
+        if (section == AgentSection.CODEX && service != null && service.loginStatus != null) note = service.loginStatus;
+        if (section == AgentSection.CLAUDE && service != null && service.claudeError != null) note = service.claudeError;
         if (!shell) {
-            String status = note != null ? note : ready ? "" : "Menyiapkan terminal…";
+            String status = note != null ? note : ready || section == null ? "" : "Menyiapkan terminal…";
             homeStatus.setText(status);
             homeStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
             heading.setText("Work Everywhere");
@@ -261,7 +319,7 @@ public class ConsoleActivity extends Activity {
         } else {
             heading.setText(contextLabel.isEmpty() ? service.folders.get(selected).getName() : contextLabel);
             subtitle.setVisibility(View.VISIBLE);
-            String title = "claude".equals(mode) ? "Claude Code" : "agent".equals(mode) ? "Codex" : "Terminal";
+            String title = section.title;
             subtitle.setText(note != null ? note : title + "  ·  Sesi " + selected);
         }
         if (shell) {
@@ -282,7 +340,7 @@ public class ConsoleActivity extends Activity {
     }
     private void openBrowser() {
         java.net.URI page = service.claudeLoginPages.get(selected);
-        if (page == null) page = service.authorizationPage;
+        if (page == null && section == AgentSection.CODEX && !"github".equals(service.modes.get(selected))) page = service.authorizationPage;
         openBrowser(page == null ? "https://github.com/login/device" : page.toString());
     }
     private void openBrowser(String url) {
@@ -301,27 +359,33 @@ public class ConsoleActivity extends Activity {
         }
     }
     private void showMenu() {
-        List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Buka Claude Code", "Clone repo", "Login GitHub", "Periksa CLI", "Latar terminal"));
-        String mode = service.modes.get(selected);
+        if (section == null) return;
+        List<String> names = new ArrayList<>();
+        names.add("Back to menu");
+        boolean ready = service != null && service.ready;
+        if (ready) Collections.addAll(names,"Buka " + section.title,section.folderAction,"Clone repo","Login GitHub","Periksa CLI","Latar terminal");
+        String mode = ready ? service.modes.get(selected) : null;
         final File activeFolder = isAgent(mode) ? service.folders.get(selected) : null;
-        if (activeFolder != null) names.add(1, "Sesi baru di folder ini");
-        List<Integer> ids = new ArrayList<>(service.folders.keySet());
+        if (activeFolder != null) names.add(2, "Sesi baru di folder ini");
+        List<Integer> ids = ready ? service.sessionIds(section) : Collections.emptyList();
         if (!ids.isEmpty()) names.add("Hapus sesi");
-        if (service.login != null) names.add("Batalkan login");
+        if (ready && section == AgentSection.CODEX && service.login != null) names.add("Batalkan login");
         int firstSession = names.size();
         for (int id : ids) names.add(service.label(id));
-        AlertDialog sheet = new AlertDialog.Builder(this).setTitle("Sesi & ruang kerja").setItems(names.toArray(new String[0]), (dialog, which) -> {
+        AlertDialog sheet = new AlertDialog.Builder(this).setTitle("Sesi · " + section.title).setItems(names.toArray(new String[0]), (dialog, which) -> {
             if (which >= firstSession) {
-                if (service.login == null) service.loginStatus = null;
                 select(ids.get(which - firstSession));
                 return;
             }
             switch (names.get(which)) {
+                case "Back to menu": enterSection(null); break;
+                case "Open Codex Folder":
+                case "Open Claude Folder": openDataFolder(); break;
                 case "Buka Codex": chooseWorkspace("agent"); break;
                 case "Buka Claude Code": chooseWorkspace("claude"); break;
                 case "Sesi baru di folder ini": start(mode, activeFolder); break;
                 case "Latar terminal": choosePalette(); break;
-                case "Clone repo": pickPhoneFolder(true, "agent"); break;
+                case "Clone repo": pickPhoneFolder(true, section.mode); break;
                 case "Login GitHub": start("github", service.runtime.projects); break;
                 case "Periksa CLI": start("diagnostics", service.runtime.projects); break;
                 case "Hapus sesi": chooseSessionToRemove(ids); break;
@@ -360,11 +424,9 @@ public class ConsoleActivity extends Activity {
                 .setPositiveButton("Hapus sesi", (confirm, button) -> {
                     service.removeSession(id);
                     if (selected == id) {
-                        if (service.folders.isEmpty()) {
-                            selected = 0;
-                            getPreferences(0).edit().putInt("selected", 0).apply();
-                            render();
-                        } else select(Collections.max(service.folders.keySet()));
+                        List<Integer> remaining = service.sessionIds(section);
+                        if (remaining.isEmpty()) enterSection(section);
+                        else select(remaining.get(remaining.size() - 1));
                     }
                 }).show();
         }).show();
@@ -395,6 +457,8 @@ public class ConsoleActivity extends Activity {
         state.putString("pendingPhoneFolder", pendingPhoneFolder);
         state.putString("pendingCloneRepo", pendingCloneRepo);
         state.putString("pendingAgentMode", pendingAgentMode);
+        state.putString("section", section == null ? null : section.mode);
+        state.putInt("selected", selected);
     }
     private void chooseDirectory(File base, String mode) {
         File[] folders = base.listFiles(f -> f.isDirectory() && !f.getName().startsWith(".")
@@ -417,8 +481,7 @@ public class ConsoleActivity extends Activity {
         if ("agent".equals(mode)) {
             service.signIn(dir);
         } else {
-            if (service.login == null) service.loginStatus = null;
-            select(service.open(mode, dir));
+            select(service.open(mode, dir, "", section));
         }
     }
 

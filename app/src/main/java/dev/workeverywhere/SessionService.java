@@ -17,6 +17,7 @@ public class SessionService extends Service {
     final Map<Integer,TerminalSession> sessions = new LinkedHashMap<>();
     final Map<Integer,File> folders = new LinkedHashMap<>();
     final Map<Integer,String> modes = new HashMap<>();
+    final Map<Integer,AgentSection> owners = new HashMap<>();
     final Map<Integer,java.net.URI> claudeLoginPages = new HashMap<>();
     final Set<Integer> pendingClaudeBrowser = new HashSet<>();
     final Set<Integer> working = new HashSet<>();
@@ -140,20 +141,23 @@ public class SessionService extends Service {
                 || "console.anthropic.com".equals(page.getHost()));
     }
 
-    int open(String mode, File folder) {
-        return open(mode, folder, "");
+    List<Integer> sessionIds(AgentSection owner) {
+        List<Integer> ids = new ArrayList<>();
+        for (int id : folders.keySet()) if (owners.get(id) == owner) ids.add(id);
+        return ids;
     }
 
-    int open(String mode, File folder, String repository) {
+    int open(String mode, File folder, String repository, AgentSection owner) {
         int id = getSharedPreferences("ui", 0).getInt("next", 2);
         getSharedPreferences("ui", 0).edit().putInt("next", id + 1).apply();
         folders.put(id, folder);
         modes.put(id, mode);
-        if (claudeError == null && ("claude".equals(mode) || "diagnostics".equals(mode))) refreshClaudeDns();
+        owners.put(id, owner);
+        if (claudeError == null && owner == AgentSection.CLAUDE) refreshClaudeDns();
         List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
         environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
         String bash = new File(runtime.prefix, "bin/bash").getPath();
-        String[] args = {"bash", new File(runtime.prefix, "bin/session.sh").getPath(), mode, folder.getAbsolutePath(), repository};
+        String[] args = {"bash", new File(runtime.prefix, "bin/session.sh").getPath(), mode, folder.getAbsolutePath(), repository, owner.mode};
         TerminalSession session = new TerminalSession(bash, folder.getPath(), args, environment.toArray(new String[0]), 4000, new Callbacks(id));
         sessions.put(id, session);
         session.updateSize(80, 24, 8, 16);
@@ -171,6 +175,7 @@ public class SessionService extends Service {
         if (session == null) return;
         folders.remove(id);
         modes.remove(id);
+        owners.remove(id);
         claudeLoginPages.remove(id);
         pendingClaudeBrowser.remove(id);
         working.remove(id);
@@ -231,7 +236,7 @@ public class SessionService extends Service {
                     List<File> requested = new ArrayList<>(pendingAgentFolders);
                     resetLogin();
                     loginStatus = null;
-                    for (File folder : requested) sessionAfterLogin = open("agent", folder);
+                    for (File folder : requested) sessionAfterLogin = open("agent", folder, "", AgentSection.CODEX);
                     changed();
                 });
             } catch (Exception failure) {

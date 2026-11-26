@@ -49,14 +49,21 @@ def tap(label):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manual", action="store_true", help="Wait for the user to select Sesi → Periksa CLI on the phone")
+    parser.add_argument("--agent", choices=("Codex", "Claude Code"), default="Codex")
+    parser.add_argument("--manual", action="store_true", help="Wait for the user to open the chosen agent's CLI diagnostics")
     args = parser.parse_args()
     if subprocess.run([adb, "shell", "pm", "path", package], capture_output=True).returncode:
         raise SystemExit("Install the signed Work Everywhere APK first")
     if not args.manual:
         shell("am", "start", "-W", "--activity-reorder-to-front", "-n", package + "/dev.workeverywhere.ConsoleActivity")
+        first = wait_for(lambda n: n.get("text") in ("Sesi", args.agent) and n.get("enabled") == "true")
+        if first.get("text") == "Sesi":
+            tap("Sesi")
+            tap("Back to menu")
+        tap(args.agent)
+        wait_for(lambda n: n.get("text") == "Buka folder kerja" and n.get("enabled") == "true")
         tap("Sesi")
         tap("Periksa CLI")
-    expected = ("GNU bash", "git version", "gh version", "codex-cli", "Claude Code", "ripgrep")
+    expected = ("GNU bash", "git version", "gh version", "codex-cli" if args.agent == "Codex" else "Claude Code", "ripgrep")
     wait_for(lambda n: all(s in n.get("content-desc", "") for s in expected))
-    print("PASS: The on-device PTY reported Bash, Git, gh, Codex, Claude Code installation status, and ripgrep.")
+    print(f"PASS: The on-device PTY reported Bash, Git, gh, {args.agent}, and ripgrep.")

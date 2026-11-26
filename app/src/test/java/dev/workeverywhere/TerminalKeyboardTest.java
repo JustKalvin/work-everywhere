@@ -38,10 +38,17 @@ public class TerminalKeyboardTest {
             service.folders.put(id, new File("/"));
             service.modes.put(id, "diagnostics");
             activity.service = service;
+            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = id;
             activity.onResume();
             assertEquals(View.VISIBLE, activity.terminal.getVisibility());
             assertEquals(View.GONE, activity.home.getVisibility());
+            android.view.ViewGroup shortcuts = (android.view.ViewGroup)activity.keys.getChildAt(0);
+            for (int i=0; i<shortcuts.getChildCount(); i++) {
+                String key = ((android.widget.Button)shortcuts.getChildAt(i)).getText().toString();
+                assertNotEquals("/",key);
+                assertNotEquals("$",key);
+            }
             assertTrue("Terminal must receive focus with the touchscreen", activity.terminal.isFocusableInTouchMode());
             assertTrue(activity.terminal.requestFocus());
             assertSame(activity.terminal, activity.terminal.getRootView().findFocus());
@@ -66,6 +73,7 @@ public class TerminalKeyboardTest {
                 service.modes.put(id, "diagnostics");
             }
             activity.service = service;
+            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = 2;
             activity.onResume();
             int green = ((ColorDrawable)activity.terminal.getBackground()).getColor();
