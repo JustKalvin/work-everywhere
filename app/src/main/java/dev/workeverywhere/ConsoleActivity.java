@@ -17,7 +17,9 @@ public class ConsoleActivity extends Activity {
     private String pendingPhoneFolder;
     private String pendingCloneRepo;
     TerminalView terminal;
-    TextView heading;
+    ChatPane chatPane;
+    TextView heading, subtitle;
+    LinearLayout keys;
     Button menu, browser, keyboard;
     SessionService service;
     int selected;
@@ -25,7 +27,7 @@ public class ConsoleActivity extends Activity {
     boolean resumed;
     final Runnable refreshBranch = new Runnable() {
         public void run() {
-            if (current() != null && "agent".equals(service.modes.get(selected))) refreshContext(selected);
+            if (service != null && ("chat".equals(service.modes.get(selected)) || "agent".equals(service.modes.get(selected)))) refreshContext(selected);
             main.postDelayed(this, 4000);
         }
     };
@@ -35,7 +37,7 @@ public class ConsoleActivity extends Activity {
     final ServiceConnection connection = new ServiceConnection() {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((SessionService.LocalBinder) binder).service();
-            service.listener = ConsoleActivity.this::render;
+            service.listener = ConsoleActivity.this::scheduleRender;
             selectRequested(getIntent());
         }
         public void onServiceDisconnected(ComponentName name) { service = null; render(); }
@@ -49,23 +51,47 @@ public class ConsoleActivity extends Activity {
         }
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
+        ChatStyle style = new ChatStyle(this);
+        screen.setBackgroundColor(style.bg);
+        getWindow().setStatusBarColor(style.bg);
+        getWindow().setNavigationBarColor(style.bg);
+        if (!style.dark) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout bar = new LinearLayout(this);
-        menu = button("Sesi", v -> showMenu());
-        bar.addView(menu);
-        heading = new TextView(this);
-        heading.setPadding(12, 0, 4, 0);
-        bar.addView(heading, new LinearLayout.LayoutParams(0,-2,1));
-        browser = button("Buka login", v -> openBrowser());
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(style.dp(12),style.dp(7),style.dp(12),style.dp(7));
+        menu = style.button("Sesi", false, v -> showMenu());
+        android.graphics.drawable.Drawable panel = getDrawable(com.termux.view.R.drawable.ic_sessions).mutate();
+        panel.setTint(style.ink);
+        menu.setCompoundDrawablesRelativeWithIntrinsicBounds(panel,null,null,null);
+        menu.setCompoundDrawablePadding(style.dp(6));
+        menu.setPadding(style.dp(9),0,style.dp(10),0);
+        menu.setBackground(style.touch(style.bg,13,0));
+        bar.addView(menu,new LinearLayout.LayoutParams(-2,style.dp(48)));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(style.dp(12),0,style.dp(4),0);
+        heading = style.text(18,style.ink);
+        heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        heading.setSingleLine(true); heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        subtitle = style.text(12,style.muted);
+        subtitle.setSingleLine(true); subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(heading); titles.addView(subtitle);
+        bar.addView(titles, new LinearLayout.LayoutParams(0,-2,1));
+        browser = style.button("Buka login", false, v -> openBrowser());
         bar.addView(browser);
-        keyboard = button("Ketik", v -> showTerminalKeyboard());
+        keyboard = style.button("Ketik", false, v -> showTerminalKeyboard());
         bar.addView(keyboard);
         screen.addView(bar);
+        View rule = new View(this); rule.setBackgroundColor(style.border);
+        screen.addView(rule,new LinearLayout.LayoutParams(-1,style.dp(1)));
+        chatPane = new ChatPane(this,style,this::chooseWorkspace,() -> pickPhoneFolder(true));
+        screen.addView(chatPane,new LinearLayout.LayoutParams(-1,0,1));
         terminal = new TerminalView(this, null);
         terminal.setFocusableInTouchMode(true);
         terminal.setTextSize(Math.round(14 * getResources().getDisplayMetrics().scaledDensity));
         terminal.setTerminalViewClient(new ViewInput());
         screen.addView(terminal, new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout keys = new LinearLayout(this);
+        keys = new LinearLayout(this);
         String[] labels = {"Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
         String[] seq = {"\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
         for (int i=0; i<labels.length; i++) {
@@ -92,6 +118,14 @@ public class ConsoleActivity extends Activity {
         Button b = new Button(this); b.setText(title); b.setAllCaps(false); b.setOnClickListener(action); return b;
     }
     private TerminalSession current() { return service == null ? null : service.sessions.get(selected); }
+    private final Runnable redraw = this::render;
+    private boolean redrawPending;
+    private void scheduleRender() {
+        if (!redrawPending) {
+            redrawPending = true;
+            main.postDelayed(redraw, 32);
+        }
+    }
 
     @Override public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -100,19 +134,21 @@ public class ConsoleActivity extends Activity {
     }
     private void selectRequested(Intent intent) {
         int id = intent.getIntExtra(SessionService.SESSION, 0);
-        if (id == 0) id = getPreferences(0).getInt("selected", 0);
-        if (service.sessions.containsKey(id)) select(id);
+        if (!service.folders.containsKey(id)) id = getPreferences(0).getInt("selected", 0);
+        if (service.folders.containsKey(id)) select(id);
         else render();
     }
     private void select(int id) {
         selected = id;
         getPreferences(0).edit().putInt("selected", id).apply();
         contextLabel = "";
-        terminal.attachSession(current());
-        terminal.requestFocus();
-        getSystemService(InputMethodManager.class).restartInput(terminal);
-        refreshContext(id);
         render();
+        if (current() != null) {
+            terminal.attachSession(current());
+            terminal.requestFocus();
+            getSystemService(InputMethodManager.class).restartInput(terminal);
+        }
+        refreshContext(id);
     }
     private void refreshContext(int id) {
         File dir = service.folders.get(id);
@@ -141,6 +177,7 @@ public class ConsoleActivity extends Activity {
         } finally { p.destroy(); }
     }
     private void render() {
+        redrawPending = false;
         boolean ready = service != null && service.ready;
         menu.setEnabled(ready);
         if (ready && pendingPhoneFolder != null) {
@@ -165,6 +202,11 @@ public class ConsoleActivity extends Activity {
             return;
         }
         TerminalSession s = current();
+        ChatConnection conn = service == null ? null : service.chats.get(selected);
+        boolean shell = s != null;
+        chatPane.setVisibility(shell ? View.GONE : View.VISIBLE);
+        terminal.setVisibility(shell ? View.VISIBLE : View.GONE);
+        keys.setVisibility(shell ? View.VISIBLE : View.GONE);
         if (s == null && terminal.attachSession(null)) {
             terminal.setContentDescription(null);
             terminal.invalidate();
@@ -174,15 +216,22 @@ public class ConsoleActivity extends Activity {
         String mode = s == null ? "" : service.modes.get(selected);
         boolean waiting = service != null && service.authorizationPage != null;
         browser.setVisibility((waiting || "github".equals(mode)) ? View.VISIBLE : View.GONE);
-        if (s == null) heading.setText(ready ? "Pilih Sesi untuk memulai" :
-            service != null && service.error != null ? service.error : "Menyiapkan terminal ARM64…");
-        else {
-            heading.setText("#" + selected + "  " + (contextLabel.isEmpty() ? service.folders.get(selected).getName() : contextLabel));
+        String note = service == null ? null : service.loginStatus != null ? service.loginStatus : service.error;
+        if (!shell) chatPane.show(conn == null ? null : conn.chat, ready, note);
+        if (conn == null && !shell) {
+            heading.setText("Work Everywhere");
+            subtitle.setVisibility(View.GONE);
+        } else {
+            heading.setText(contextLabel.isEmpty() ? service.folders.get(selected).getName() : contextLabel);
+            subtitle.setVisibility(View.VISIBLE);
+            String kind = conn == null ? "Terminal" : "Codex";
+            subtitle.setText(shell && note != null ? note : kind + "  ·  Sesi " + selected);
+        }
+        if (shell) {
             terminal.onScreenUpdated();
             if ("diagnostics".equals(mode) && !s.isRunning() && s.getEmulator() != null)
                 terminal.setContentDescription(s.getEmulator().getScreen().getTranscriptText());
         }
-        if (service != null && service.loginStatus != null) heading.setText(service.loginStatus);
         if (resumed && waiting && service.openAuthorizationPage) {
             service.openAuthorizationPage = false;
             openBrowser();
@@ -206,14 +255,16 @@ public class ConsoleActivity extends Activity {
     }
     private void showMenu() {
         List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Clone repo", "Login GitHub", "Periksa CLI"));
-        final File activeFolder = "agent".equals(service.modes.get(selected)) ? service.folders.get(selected) : null;
+        String mode = service.modes.get(selected);
+        final File activeFolder = "agent".equals(mode) || "chat".equals(mode) ? service.folders.get(selected) : null;
         if (activeFolder != null) names.add(1, "Sesi baru di folder ini");
-        List<Integer> ids = new ArrayList<>(service.sessions.keySet());
+        if ("chat".equals(mode)) names.add("Terminal Codex");
+        List<Integer> ids = new ArrayList<>(service.folders.keySet());
         if (!ids.isEmpty()) names.add("Hapus sesi");
         if (service.login != null) names.add("Batalkan login");
         int firstSession = names.size();
         for (int id : ids) names.add(service.label(id));
-        new AlertDialog.Builder(this).setTitle("Sesi terminal").setItems(names.toArray(new String[0]), (dialog, which) -> {
+        AlertDialog sheet = new AlertDialog.Builder(this).setTitle("Sesi & ruang kerja").setItems(names.toArray(new String[0]), (dialog, which) -> {
             if (which >= firstSession) {
                 if (service.login == null) service.loginStatus = null;
                 select(ids.get(which - firstSession));
@@ -222,6 +273,7 @@ public class ConsoleActivity extends Activity {
             switch (names.get(which)) {
                 case "Buka Codex": chooseWorkspace(); break;
                 case "Sesi baru di folder ini": service.signIn(activeFolder); break;
+                case "Terminal Codex": select(service.open("agent", activeFolder)); break;
                 case "Clone repo": pickPhoneFolder(true); break;
                 case "Login GitHub": start("github", service.runtime.projects); break;
                 case "Periksa CLI": start("diagnostics", service.runtime.projects); break;
@@ -229,6 +281,15 @@ public class ConsoleActivity extends Activity {
                 case "Batalkan login": service.cancelLogin("Login dibatalkan."); break;
             }
         }).show();
+        ChatStyle s = new ChatStyle(this);
+        Window window = sheet.getWindow();
+        if (window != null) {
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(
+                s.shape(s.surface,22,s.border),s.dp(8),s.dp(8),s.dp(8),s.dp(8)));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        sheet.getListView().setDivider(null);
     }
     private void chooseSessionToRemove(List<Integer> ids) {
         String[] labels = new String[ids.size()];
@@ -236,16 +297,16 @@ public class ConsoleActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Pilih sesi yang ingin dihapus").setItems(labels, (dialog, index) -> {
             int id = ids.get(index);
             new AlertDialog.Builder(this).setTitle("Hapus sesi " + labels[index] + "?")
-                .setMessage("Terminal dan tampilan percakapan sesi ini akan ditutup. Pekerjaan yang masih berjalan dapat terputus. File repo tetap tersimpan.")
+                .setMessage("Sesi ini akan ditutup. Pekerjaan yang masih berjalan dapat terputus. File repo tetap tersimpan.")
                 .setNegativeButton("Batal", null)
                 .setPositiveButton("Hapus sesi", (confirm, button) -> {
                     service.removeSession(id);
                     if (selected == id) {
-                        if (service.sessions.isEmpty()) {
+                        if (service.folders.isEmpty()) {
                             selected = 0;
                             getPreferences(0).edit().putInt("selected", 0).apply();
                             render();
-                        } else select(Collections.max(service.sessions.keySet()));
+                        } else select(Collections.max(service.folders.keySet()));
                     }
                 }).show();
         }).show();
@@ -307,6 +368,7 @@ public class ConsoleActivity extends Activity {
         super.onPause();
     }
     @Override public void onDestroy() {
+        main.removeCallbacks(redraw);
         if (service != null) service.listener = null;
         if (bound) unbindService(connection);
         super.onDestroy();

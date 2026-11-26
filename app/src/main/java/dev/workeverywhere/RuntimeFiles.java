@@ -86,6 +86,18 @@ final class RuntimeFiles {
         }
     }
 
+    ProcessBuilder appServer(File folder) {
+        ProcessBuilder server = new ProcessBuilder(new File(prefix, "bin/codex").getPath(), "app-server", "--stdio");
+        server.directory(folder);
+        server.redirectError(new File("/dev/null"));
+        server.environment().clear();
+        for (String entry : environment()) {
+            int sep = entry.indexOf('=');
+            server.environment().put(entry.substring(0, sep), entry.substring(sep + 1));
+        }
+        return server;
+    }
+
     String[] environment() {
         // Convert the framework's /data/user/0 alias to the ABI prefix used by Termux packages.
         String usr = "/data/data/com.termux/files/usr";

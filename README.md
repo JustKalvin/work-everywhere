@@ -1,6 +1,6 @@
 # Work Everywhere
 
-APK Android pribadi untuk menjalankan Codex CLI, Git, dan GitHub CLI langsung pada HP ARM64. APK memuat shell, terminal interaktif, dan paket CLI sehingga instalasi runtime bisa berlangsung offline. Login, model, dan GitHub menggunakan internet.
+APK Android pribadi untuk mengerjakan repo di HP ARM64 melalui percakapan dengan Codex. Layar chat menampilkan balasan bertahap, Markdown, dan blok kode. Git dan alat Codex berjalan di HP. Login, model, dan GitHub menggunakan internet.
 
 ## Mulai pada POCO
 
@@ -8,10 +8,10 @@ APK Android pribadi untuk menjalankan Codex CLI, Git, dan GitHub CLI langsung pa
 2. Pilih **Sesi → Periksa CLI**. Terminal harus menampilkan versi Bash, Git, GitHub CLI, Codex, dan ripgrep.
 3. Untuk repo privat, pilih **Sesi → Login GitHub** dan selesaikan otorisasi di browser HP.
 4. Pilih **Sesi → Clone repo**, masukkan `pemilik/repo` atau URL HTTPS repo GitHub, lalu pilih folder tujuan, misalnya **Penyimpanan internal → Documents**. Ketuk **Clone repo di folder ini**. Repo akan terlihat di File Manager sebagai `Documents/nama-repo`. Saat pertama memakai penyimpanan bersama, izinkan akses file di pengaturan Android dan kembali ke aplikasi.
-5. Pilih **Sesi → Buka Codex → Folder HP**, buka folder repo, lalu ketuk **Gunakan folder ini**. Codex bekerja langsung pada file di sana. Jika akun Codex belum masuk, selesaikan login yang dibuka di browser. Pilih **Folder aplikasi** untuk membuka proyek privat di `~/projects`.
-6. Ketuk **Ketik** untuk membuka keyboard HP. Untuk repo yang sudah ada, minta Codex melakukan pull. Perubahan lokal dapat dilihat di File Manager. Minta commit dan push saat ingin memperbarui branch di GitHub.
-7. Pilih **Sesi → Sesi baru di folder ini** untuk membuka percakapan Codex lain pada folder yang sama. Untuk menutup salah satu terminal, pilih **Hapus sesi**, pilih nomor sesi, lalu konfirmasi. Sesi yang dipilih berhenti dan file kerja tetap tersimpan.
-8. Izinkan notifikasi agar hasil tugas dapat membuka sesi asal. Riwayat terminal aktif berada di layanan aplikasi. Android yang mematikan proses akan menghentikan PTY tersebut.
+5. Di layar utama, ketuk **Buka folder → Folder HP**, pilih repo, lalu **Gunakan folder ini**. Jika akun Codex belum masuk, selesaikan login di browser. **Folder aplikasi** membuka proyek privat di `~/projects`.
+6. Ketik permintaan di **Kirim pesan ke Codex…**, lalu ketuk panah. Saat Codex bekerja, tombol kotak menghentikan respons. Ketuk **Tinjau permintaan izin** untuk membaca tindakan yang diajukan dan memilih **Izinkan sekali** atau **Tolak**. File yang Codex ubah di folder HP bisa dilihat di File Manager.
+7. Pilih **Sesi → Sesi baru di folder ini** untuk memulai chat paralel. Dari chat, **Sesi → Terminal Codex** membuka sesi CLI tersendiri di folder yang sama untuk perintah seperti `/model` dan `/resume`. Untuk menutup satu sesi, pilih **Hapus sesi**, pilih nomor sesi, lalu konfirmasi.
+8. Izinkan notifikasi agar hasil tugas dan permintaan persetujuan dapat membuka sesi asal. Layanan aplikasi memiliki sesi aktif saat layar terkunci. Jika Android menghentikan proses aplikasi, sesi aktif berakhir. Codex menyimpan riwayatnya di penyimpanan privat.
 
 Pemilih folder menampilkan penyimpanan lokal yang terpasang dan dapat ditulis. Android melindungi folder privat aplikasi lain. Untuk proyek yang membutuhkan symlink atau berkas executable, gunakan folder aplikasi karena penyimpanan bersama Android membatasi fitur filesystem tersebut.
 
