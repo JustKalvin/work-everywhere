@@ -14,8 +14,6 @@ public class SessionService extends Service {
     private static final String EVENTS = "events";
     final Map<Integer,TerminalSession> sessions = new LinkedHashMap<>();
     final Map<Integer,File> folders = new LinkedHashMap<>();
-    final Map<Integer,ChatConnection> chats = new HashMap<>();
-    private final Set<Integer> waitingForApproval = new HashSet<>();
     final Map<Integer,String> modes = new HashMap<>();
     final Set<Integer> working = new HashSet<>();
     final LocalBinder binder = new LocalBinder();
@@ -42,6 +40,7 @@ public class SessionService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        TerminalPalette.saved(this).useForNewSessions();
         runtime = new RuntimeFiles(this);
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Terminal aktif", NotificationManager.IMPORTANCE_LOW));
@@ -99,13 +98,6 @@ public class SessionService extends Service {
         getSharedPreferences("ui", 0).edit().putInt("next", id + 1).apply();
         folders.put(id, folder);
         modes.put(id, mode);
-        if ("chat".equals(mode)) {
-            ChatConnection connection = new ChatConnection(folder, main, () -> chatChanged(id));
-            chats.put(id, connection);
-            connection.start(runtime.appServer(folder));
-            updateForeground();
-            return id;
-        }
         List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
         environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
         String bash = new File(runtime.prefix, "bin/bash").getPath();
@@ -119,15 +111,12 @@ public class SessionService extends Service {
 
     void removeSession(int id) {
         TerminalSession session = sessions.remove(id);
-        ChatConnection chat = chats.remove(id);
-        if (chat == null && session == null) return;
-        if (chat != null) chat.close();
-        waitingForApproval.remove(id);
+        if (session == null) return;
         folders.remove(id);
         modes.remove(id);
         working.remove(id);
         if (sessionAfterLogin == id) sessionAfterLogin = 0;
-        int pid = session == null ? 0 : session.getPid();
+        int pid = session.getPid();
         if (pid > 1) {
             // Each PTY has its own process group, including Git children started by the shell.
             try { android.system.Os.kill(-pid, android.system.OsConstants.SIGKILL); }
@@ -138,25 +127,20 @@ public class SessionService extends Service {
         changed();
     }
 
-    private void chatChanged(int id) {
-        ChatConnection connection = chats.get(id);
-        if (connection == null) return;
-        CodexChat chat = connection.chat;
-        boolean waiting = !chat.approvals.isEmpty();
-        if (waiting && waitingForApproval.add(id)) report(id, "Codex meminta persetujuan");
-        if (!waiting) waitingForApproval.remove(id);
-        boolean active = chat.busy && !waiting;
-        boolean wasWorking = working.contains(id);
-        if (active) working.add(id); else working.remove(id);
-        if (wasWorking && !chat.busy) report(id, "Periksa hasil percakapan");
-        if (active != wasWorking || chat.closed) updateForeground();
+    void setPalette(TerminalPalette palette) {
+        palette.save(this);
+        palette.useForNewSessions();
+        for (TerminalSession session : sessions.values()) {
+            TerminalEmulator emulator = session.getEmulator();
+            if (emulator != null) emulator.mColors.reset(TextStyle.COLOR_INDEX_BACKGROUND);
+        }
         changed();
     }
 
     String label(int id) {
         File folder = folders.get(id);
         String mode = modes.get(id);
-        String name = "chat".equals(mode) ? "Chat" : "agent".equals(mode) ? "Terminal Codex" : mode;
+        String name = "agent".equals(mode) ? "Terminal Codex" : mode;
         return "#" + id + "  " + (folder == null ? "" : folder.getName()) + " · " + name;
     }
 
@@ -188,7 +172,7 @@ public class SessionService extends Service {
                     List<File> requested = new ArrayList<>(pendingAgentFolders);
                     resetLogin();
                     loginStatus = null;
-                    for (File folder : requested) sessionAfterLogin = open("chat", folder);
+                    for (File folder : requested) sessionAfterLogin = open("agent", folder);
                     changed();
                 });
             } catch (Exception failure) {
@@ -223,8 +207,7 @@ public class SessionService extends Service {
     }
 
     private void updateForeground() {
-        long active = sessions.values().stream().filter(TerminalSession::isRunning).count()
-            + chats.values().stream().filter(c -> !c.chat.closed).count();
+        long active = sessions.values().stream().filter(TerminalSession::isRunning).count();
         // Releasing the activity leaves PTYs and their reader threads owned by the service.
         if (!working.isEmpty() && !wake.isHeld()) wake.acquire();
         if (working.isEmpty() && wake.isHeld()) wake.release();
@@ -272,7 +255,6 @@ public class SessionService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int id) { return START_NOT_STICKY; }
     @Override public void onDestroy() {
         cancelLogin(null);
-        for (ChatConnection chat : chats.values()) chat.close();
         if (observer != null) observer.stopWatching();
         for (TerminalSession s : sessions.values()) if (s.isRunning()) s.finishIfRunning();
         if (wake != null && wake.isHeld()) wake.release();

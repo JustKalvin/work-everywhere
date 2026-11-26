@@ -2,9 +2,14 @@ package dev.workeverywhere;
 
 import android.app.Application;
 import android.content.ComponentName;
+import android.graphics.drawable.ColorDrawable;
 import android.view.inputmethod.EditorInfo;
 import android.view.View;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalSessionClient;
+import com.termux.terminal.TerminalColors;
+import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TextStyle;
 import java.io.File;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -14,6 +19,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -34,11 +41,49 @@ public class TerminalKeyboardTest {
             activity.selected = id;
             activity.onResume();
             assertEquals(View.VISIBLE, activity.terminal.getVisibility());
-            assertEquals(View.GONE, activity.chatPane.getVisibility());
+            assertEquals(View.GONE, activity.home.getVisibility());
             assertTrue("Terminal must receive focus with the touchscreen", activity.terminal.isFocusableInTouchMode());
             assertTrue(activity.terminal.requestFocus());
             assertSame(activity.terminal, activity.terminal.getRootView().findFocus());
             assertNotNull(activity.terminal.onCreateInputConnection(new EditorInfo()));
+        }
+    }
+    @Test public void changingTheBackgroundUpdatesOpenTerminalsAndPersistsForNewOnes() {
+        Application app = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
+        try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
+            ConsoleActivity activity = controller.get();
+            SessionService service = Robolectric.buildService(SessionService.class).get();
+            service.ready = true;
+            service.setPalette(TerminalPalette.FOREST);
+            TerminalSessionClient callbacks = ReflectionHelpers.createNullProxy(TerminalSessionClient.class);
+            for (int id = 2; id <= 3; id++) {
+                TerminalSession session = new TerminalSession("bash", "/", new String[0], new String[0], 80, callbacks);
+                TerminalEmulator emulator = new TerminalEmulator(session, 40, 16, 8, 16, 80, null);
+                ReflectionHelpers.setField(session, "mEmulator", emulator);
+                service.sessions.put(id, session);
+                service.folders.put(id, new File("/"));
+                service.modes.put(id, "diagnostics");
+            }
+            activity.service = service;
+            activity.selected = 2;
+            activity.onResume();
+            int green = ((ColorDrawable)activity.terminal.getBackground()).getColor();
+            activity.menu.performClick();
+            android.widget.ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
+            int index = 0;
+            while (index < menu.getCount() && !"Latar terminal".equals(menu.getItemAtPosition(index))) index++;
+            assertTrue(index < menu.getCount());
+            menu.performItemClick(null, index, menu.getItemIdAtPosition(index));
+            android.widget.ListView picker = ShadowAlertDialog.getLatestAlertDialog().getListView();
+            int blue = TerminalPalette.MIDNIGHT.ordinal();
+            picker.performItemClick(null, blue, picker.getItemIdAtPosition(blue));
+            int background = ((ColorDrawable)activity.terminal.getBackground()).getColor();
+            assertNotEquals(green, background);
+            assertEquals(TerminalPalette.MIDNIGHT, TerminalPalette.saved(app));
+            for (TerminalSession session : service.sessions.values())
+                assertEquals(background, session.getEmulator().mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND]);
+            assertEquals(background, new TerminalColors().mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND]);
         }
     }
 }

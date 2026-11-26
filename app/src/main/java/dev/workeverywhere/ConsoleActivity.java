@@ -2,12 +2,16 @@ package dev.workeverywhere;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalColors;
+import com.termux.terminal.TextStyle;
 import com.termux.view.*;
 import java.io.*;
 import java.util.*;
@@ -17,17 +21,17 @@ public class ConsoleActivity extends Activity {
     private String pendingPhoneFolder;
     private String pendingCloneRepo;
     TerminalView terminal;
-    ChatPane chatPane;
-    TextView heading, subtitle;
-    LinearLayout keys;
-    Button menu, browser, keyboard;
+    LinearLayout home;
+    TextView heading, subtitle, homeStatus;
+    HorizontalScrollView keys;
+    Button menu, browser, keyboard, openFolder, cloneRepo;
     SessionService service;
     int selected;
     boolean bound;
     boolean resumed;
     final Runnable refreshBranch = new Runnable() {
         public void run() {
-            if (service != null && ("chat".equals(service.modes.get(selected)) || "agent".equals(service.modes.get(selected)))) refreshContext(selected);
+            if (service != null && "agent".equals(service.modes.get(selected))) refreshContext(selected);
             main.postDelayed(this, 4000);
         }
     };
@@ -84,27 +88,55 @@ public class ConsoleActivity extends Activity {
         screen.addView(bar);
         View rule = new View(this); rule.setBackgroundColor(style.border);
         screen.addView(rule,new LinearLayout.LayoutParams(-1,style.dp(1)));
-        chatPane = new ChatPane(this,style,this::chooseWorkspace,() -> pickPhoneFolder(true),folder -> service.signIn(folder));
-        screen.addView(chatPane,new LinearLayout.LayoutParams(-1,0,1));
+        home = new LinearLayout(this);
+        home.setOrientation(LinearLayout.VERTICAL);
+        home.setGravity(Gravity.CENTER);
+        home.setPadding(style.dp(16),0,style.dp(16),0);
+        home.addView(style.mark(60));
+        TextView title = style.text(32,style.ink);
+        title.setText("Mulai dari folder kerja");
+        title.setTypeface(Typeface.SERIF);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0,style.dp(16),0,style.dp(18));
+        home.addView(title);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER);
+        openFolder = style.button("Buka folder",true,v -> chooseWorkspace());
+        cloneRepo = style.button("Clone repo",false,v -> pickPhoneFolder(true));
+        actions.addView(openFolder,new LinearLayout.LayoutParams(-2,style.dp(48)));
+        LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(-2,style.dp(48));
+        second.leftMargin = style.dp(8);
+        actions.addView(cloneRepo,second);
+        home.addView(actions);
+        homeStatus = style.text(14,style.muted);
+        homeStatus.setPadding(0,style.dp(12),0,0);
+        homeStatus.setGravity(Gravity.CENTER);
+        home.addView(homeStatus);
+        screen.addView(home,new LinearLayout.LayoutParams(-1,0,1));
         terminal = new TerminalView(this, null);
         terminal.setFocusableInTouchMode(true);
         terminal.setTextSize(Math.round(14 * getResources().getDisplayMetrics().scaledDensity));
         terminal.setTerminalViewClient(new ViewInput());
         screen.addView(terminal, new LinearLayout.LayoutParams(-1,0,1));
-        keys = new LinearLayout(this);
-        String[] labels = {"Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
-        String[] seq = {"\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
+        keys = new HorizontalScrollView(this);
+        keys.setFillViewport(true);
+        keys.setHorizontalScrollBarEnabled(false);
+        LinearLayout keyRow = new LinearLayout(this);
+        keys.addView(keyRow);
+        String[] labels = {"/", "$", "Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
+        String[] seq = {"/", "$", "\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
         for (int i=0; i<labels.length; i++) {
             String input = seq[i];
-            Button key = button(labels[i], v -> {
+            Button key = style.button(labels[i], false, v -> {
                 TerminalSession s = current();
                 if (s != null && s.isRunning()) {
                     if ("\r".equals(input)) service.submitted(selected);
                     s.write(input);
                 }
             });
-            key.setMinWidth(0); key.setMinimumWidth(0); key.setPadding(0,0,0,0);
-            keys.addView(key, new LinearLayout.LayoutParams(0,-2,1));
+            key.setPadding(0,0,0,0);
+            key.setFocusableInTouchMode(false);
+            keyRow.addView(key, new LinearLayout.LayoutParams(style.dp(48),style.dp(48),1));
         }
         screen.addView(keys);
         setContentView(screen);
@@ -114,9 +146,6 @@ public class ConsoleActivity extends Activity {
         bound = bindService(intent, connection, BIND_AUTO_CREATE);
     }
 
-    private Button button(String title, View.OnClickListener action) {
-        Button b = new Button(this); b.setText(title); b.setAllCaps(false); b.setOnClickListener(action); return b;
-    }
     private TerminalSession current() { return service == null ? null : service.sessions.get(selected); }
     private final Runnable redraw = this::render;
     private boolean redrawPending;
@@ -202,9 +231,10 @@ public class ConsoleActivity extends Activity {
             return;
         }
         TerminalSession s = current();
-        ChatConnection conn = service == null ? null : service.chats.get(selected);
         boolean shell = s != null;
-        chatPane.setVisibility(shell ? View.GONE : View.VISIBLE);
+        home.setVisibility(shell ? View.GONE : View.VISIBLE);
+        openFolder.setEnabled(ready);
+        cloneRepo.setEnabled(ready);
         terminal.setVisibility(shell ? View.VISIBLE : View.GONE);
         keys.setVisibility(shell ? View.VISIBLE : View.GONE);
         if (s == null && terminal.attachSession(null)) {
@@ -217,17 +247,22 @@ public class ConsoleActivity extends Activity {
         boolean waiting = service != null && service.authorizationPage != null;
         browser.setVisibility((waiting || "github".equals(mode)) ? View.VISIBLE : View.GONE);
         String note = service == null ? null : service.loginStatus != null ? service.loginStatus : service.error;
-        if (!shell) chatPane.show(conn == null ? null : conn.chat, ready, note);
-        if (conn == null && !shell) {
+        if (!shell) {
+            String status = note != null ? note : ready ? "" : "Menyiapkan terminal…";
+            homeStatus.setText(status);
+            homeStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
             heading.setText("Work Everywhere");
             subtitle.setVisibility(View.GONE);
         } else {
             heading.setText(contextLabel.isEmpty() ? service.folders.get(selected).getName() : contextLabel);
             subtitle.setVisibility(View.VISIBLE);
-            String kind = conn == null ? "Terminal" : "Codex";
-            subtitle.setText(shell && note != null ? note : kind + "  ·  Sesi " + selected);
+            subtitle.setText(note != null ? note : "Terminal  ·  Sesi " + selected);
         }
         if (shell) {
+            int[] palette = s.getEmulator() == null ? TerminalColors.COLOR_SCHEME.mDefaultColors : s.getEmulator().mColors.mCurrentColors;
+            int background = palette[TextStyle.COLOR_INDEX_BACKGROUND];
+            if (!(terminal.getBackground() instanceof ColorDrawable) || ((ColorDrawable)terminal.getBackground()).getColor() != background)
+                terminal.setBackgroundColor(background);
             terminal.onScreenUpdated();
             if ("diagnostics".equals(mode) && !s.isRunning() && s.getEmulator() != null)
                 terminal.setContentDescription(s.getEmulator().getScreen().getTranscriptText());
@@ -254,11 +289,10 @@ public class ConsoleActivity extends Activity {
         }
     }
     private void showMenu() {
-        List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Clone repo", "Login GitHub", "Periksa CLI"));
+        List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Clone repo", "Login GitHub", "Periksa CLI", "Latar terminal"));
         String mode = service.modes.get(selected);
-        final File activeFolder = "agent".equals(mode) || "chat".equals(mode) ? service.folders.get(selected) : null;
+        final File activeFolder = "agent".equals(mode) ? service.folders.get(selected) : null;
         if (activeFolder != null) names.add(1, "Sesi baru di folder ini");
-        if ("chat".equals(mode)) names.add("Terminal Codex");
         List<Integer> ids = new ArrayList<>(service.folders.keySet());
         if (!ids.isEmpty()) names.add("Hapus sesi");
         if (service.login != null) names.add("Batalkan login");
@@ -273,7 +307,7 @@ public class ConsoleActivity extends Activity {
             switch (names.get(which)) {
                 case "Buka Codex": chooseWorkspace(); break;
                 case "Sesi baru di folder ini": service.signIn(activeFolder); break;
-                case "Terminal Codex": select(service.open("agent", activeFolder)); break;
+                case "Latar terminal": choosePalette(); break;
                 case "Clone repo": pickPhoneFolder(true); break;
                 case "Login GitHub": start("github", service.runtime.projects); break;
                 case "Periksa CLI": start("diagnostics", service.runtime.projects); break;
@@ -290,6 +324,17 @@ public class ConsoleActivity extends Activity {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         sheet.getListView().setDivider(null);
+    }
+    private void choosePalette() {
+        TerminalPalette[] palettes = TerminalPalette.values();
+        String[] labels = new String[palettes.length];
+        for (int i=0; i<palettes.length; i++) labels[i] = palettes[i].label;
+        new AlertDialog.Builder(this).setTitle("Latar terminal")
+            .setSingleChoiceItems(labels, TerminalPalette.saved(this).ordinal(), (dialog, index) -> {
+                service.setPalette(palettes[index]);
+                dialog.dismiss();
+                render();
+            }).setNegativeButton("Batal",null).show();
     }
     private void chooseSessionToRemove(List<Integer> ids) {
         String[] labels = new String[ids.size()];

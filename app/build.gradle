@@ -11,8 +11,8 @@ android {
         applicationId 'com.termux'
         minSdk 26
         targetSdk 28
-        versionCode 8
-        versionName '0.2.2'
+        versionCode 9
+        versionName '0.3.0'
     }
     sourceSets.main {
         java.srcDir new File(upstream, 'terminal-emulator/src/main/java')
@@ -28,7 +28,6 @@ android {
     lint.disable += 'ExpiredTargetSdkVersion'
 }
 dependencies {
-    implementation 'io.noties.markwon:core:4.6.2'
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'
