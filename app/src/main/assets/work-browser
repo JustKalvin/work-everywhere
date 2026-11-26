@@ -1,0 +1,8 @@
+#!/system/bin/sh
+# The CLI prints its URL and device code in the terminal. The login screen
+# also has a browser button for devices that restrict background launches.
+case "$1" in
+    https://github.com/*|https://auth.openai.com/*|https://chatgpt.com/*)
+        exec /system/bin/am start --user 0 -a android.intent.action.VIEW -d "$1" ;;
+    *) exit 1 ;;
+esac

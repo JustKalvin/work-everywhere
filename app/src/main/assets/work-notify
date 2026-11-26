@@ -1,0 +1,3 @@
+#!/system/bin/sh
+# Codex passes a turn payload as argv. Persist only the event, never the payload.
+printf 'done\n' > "$WORK_EVENT_FILE"

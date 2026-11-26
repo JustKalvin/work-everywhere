@@ -1,0 +1,50 @@
+"""Exercise the on-device login-free terminal diagnostics through the APK UI."""
+import os
+import re
+import shutil
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+adb = shutil.which("adb") or str(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk/platform-tools/adb.exe")
+package = "com.termux"
+
+
+def shell(*args):
+    return subprocess.check_output([adb, "shell", *args], text=True, encoding="utf-8", errors="replace")
+
+
+def nodes():
+    xml = shell("uiautomator", "dump", "/dev/tty")
+    start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
+    if start == -1 or end == -1:
+        return []
+    return [n.attrib for n in ET.fromstring(xml[start:end + 12]).iter("node") if n.get("package") == package]
+
+
+def wait_for(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for node in nodes():
+            if predicate(node):
+                return node
+        time.sleep(1)
+    raise RuntimeError("Expected Work Everywhere UI did not appear; inspect the device")
+
+
+def tap(label):
+    node = wait_for(lambda n: n.get("text") == label and n.get("enabled") == "true")
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+    shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+
+if __name__ == "__main__":
+    if subprocess.run([adb, "shell", "pm", "path", package], capture_output=True).returncode:
+        raise SystemExit("Install the signed Work Everywhere APK first")
+    shell("am", "start", "-W", "-n", package + "/dev.workeverywhere.ConsoleActivity")
+    tap("Sesi")
+    tap("Periksa CLI")
+    expected = ("GNU bash", "git version", "gh version", "codex-cli", "ripgrep")
+    wait_for(lambda n: all(s in n.get("content-desc", "") for s in expected))
+    print("PASS: Bash, Git, gh, Codex, and ripgrep launched in the on-device PTY.")

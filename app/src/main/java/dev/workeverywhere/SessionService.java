@@ -1,0 +1,148 @@
+package dev.workeverywhere;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import com.termux.terminal.*;
+import java.io.*;
+import java.nio.file.Files;
+import java.util.*;
+
+public class SessionService extends Service {
+    static final String SESSION = "work.session";
+    static final String CHANNEL = "sessions";
+    private static final String EVENTS = "events";
+    final Map<Integer,TerminalSession> sessions = new LinkedHashMap<>();
+    final Map<Integer,File> folders = new HashMap<>();
+    final Map<Integer,String> modes = new HashMap<>();
+    final LocalBinder binder = new LocalBinder();
+    final Handler main = new Handler(Looper.getMainLooper());
+    RuntimeFiles runtime;
+    FileObserver observer;
+    PowerManager.WakeLock wake;
+    boolean ready;
+    String error;
+    Runnable listener;
+
+    public class LocalBinder extends Binder {
+        SessionService service() { return SessionService.this; }
+    }
+
+    @Override public IBinder onBind(Intent intent) { return binder; }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        runtime = new RuntimeFiles(this);
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Terminal aktif", NotificationManager.IMPORTANCE_LOW));
+        notifications.createNotificationChannel(new NotificationChannel(EVENTS, "Hasil tugas", NotificationManager.IMPORTANCE_DEFAULT));
+        startForeground(1, notification(CHANNEL, 0, "Work Everywhere", "Menyiapkan terminal lokal"));
+        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WorkEverywhere:terminal");
+        wake.setReferenceCounted(false);
+        new Thread(() -> {
+            try {
+                runtime.install();
+                for (String name : new String[]{"session.sh", "work-browser", "work-notify"}) {
+                    File file = new File(runtime.prefix, "bin/" + name);
+                    try (InputStream in = getAssets().open(name)) {
+                        Files.copy(in, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    if (!file.setExecutable(true, true)) throw new IOException("Cannot enable " + name);
+                }
+                File events = new File(getFilesDir(), EVENTS);
+                RuntimeFiles.directory(events);
+                main.post(() -> {
+                    observeEvents(events);
+                    ready = true;
+                    changed();
+                    updateForeground();
+                });
+            } catch (Exception e) {
+                main.post(() -> { error = "Runtime gagal disiapkan: " + e.getMessage(); changed(); stopForeground(true); });
+            }
+        }, "runtime-install").start();
+    }
+
+    private void observeEvents(File directory) {
+        observer = new FileObserver(directory.getPath(), FileObserver.CLOSE_WRITE) {
+            public void onEvent(int event, String name) {
+                if (name == null) return;
+                main.post(() -> {
+                    for (int id : sessions.keySet())
+                        if (Integer.toString(id).equals(name)) report(id, "Tugas selesai");
+                });
+            }
+        };
+        observer.startWatching();
+    }
+
+    int open(String mode, File folder) {
+        int id = getSharedPreferences("ui", 0).getInt("next", 2);
+        getSharedPreferences("ui", 0).edit().putInt("next", id + 1).commit();
+        List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
+        environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
+        String bash = new File(runtime.prefix, "bin/bash").getPath();
+        String[] args = {"bash", new File(runtime.prefix, "bin/session.sh").getPath(), mode};
+        TerminalSession session = new TerminalSession(bash, folder.getPath(), args, environment.toArray(new String[0]), 4000, new Callbacks(id));
+        sessions.put(id, session);
+        folders.put(id, folder);
+        modes.put(id, mode);
+        session.updateSize(80, 24, 8, 16);
+        updateForeground();
+        return id;
+    }
+
+    String label(int id) {
+        File folder = folders.get(id);
+        return "#" + id + "  " + (folder == null ? "" : folder.getName()) + " · " + modes.get(id);
+    }
+
+    private void changed() { if (listener != null) listener.run(); }
+
+    private void updateForeground() {
+        long active = sessions.values().stream().filter(TerminalSession::isRunning).count();
+        // Releasing the activity leaves PTYs and their reader threads owned by the service.
+        if (active > 0 && !wake.isHeld()) wake.acquire();
+        if (active == 0 && wake.isHeld()) wake.release();
+        startForeground(1, notification(CHANNEL, 0, "Work Everywhere", active + " sesi aktif"));
+    }
+
+    private Notification notification(String channel, int id, String title, String message) {
+        Intent intent = new Intent(this, ConsoleActivity.class).putExtra(SESSION, id)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent content = PendingIntent.getActivity(this, id, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, channel).setSmallIcon(android.R.drawable.stat_notify_more)
+            .setContentTitle(title).setContentText(message).setContentIntent(content)
+            .setAutoCancel(id != 0).setOnlyAlertOnce(id == 0).build();
+    }
+
+    private void report(int id, String text) {
+        getSystemService(NotificationManager.class).notify(id, notification(EVENTS, id, label(id), text));
+    }
+
+    private class Callbacks extends TerminalCallbacks implements TerminalSessionClient {
+        final int id;
+        Callbacks(int id) { this.id = id; }
+        public void onTextChanged(TerminalSession s) { changed(); }
+        public void onTitleChanged(TerminalSession s) { changed(); }
+        public void onSessionFinished(TerminalSession s) {
+            report(id, s.getExitStatus() == 0 ? "Sesi selesai" : "Sesi gagal (" + s.getExitStatus() + ")");
+            changed();
+            updateForeground();
+        }
+        public void onBell(TerminalSession s) { report(id, "Periksa sesi Codex"); }
+        public void onColorsChanged(TerminalSession s) { changed(); }
+        public void onTerminalCursorStateChange(boolean state) {}
+        public Integer getTerminalCursorStyle() { return null; }
+        public void onCopyTextToClipboard(TerminalSession s, String text) {}
+        public void onPasteTextFromClipboard(TerminalSession s) {}
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int id) { return START_NOT_STICKY; }
+    @Override public void onDestroy() {
+        if (observer != null) observer.stopWatching();
+        for (TerminalSession s : sessions.values()) if (s.isRunning()) s.finishIfRunning();
+        if (wake != null && wake.isHeld()) wake.release();
+        super.onDestroy();
+    }
+}

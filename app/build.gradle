@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.application' version '9.4.1'
+}
+
+def upstream = rootProject.file('.build/terminal')
+android {
+    namespace 'com.termux.view'
+    compileSdk 36
+    defaultConfig {
+        // The ARM64 distribution embeds this absolute Android application prefix.
+        applicationId 'com.termux'
+        minSdk 26
+        targetSdk 28
+        versionCode 1
+        versionName '0.1.0'
+    }
+    sourceSets.main {
+        java.srcDir new File(upstream, 'terminal-emulator/src/main/java')
+        java.srcDir new File(upstream, 'terminal-view/src/main/java')
+        res.srcDir new File(upstream, 'terminal-view/src/main/res')
+        assets.srcDir rootProject.file('.build/assets')
+        jniLibs.srcDir rootProject.file('.build/jniLibs')
+    }
+    androidResources.noCompress += ['zip']
+    packaging.jniLibs.useLegacyPackaging = true
+    // Private sideload only. These ARM64 CLI programs execute from app-private storage.
+    lint.disable += 'ExpiredTargetSdkVersion'
+}
+dependencies { implementation 'androidx.annotation:annotation:1.9.1' }
