@@ -8,7 +8,8 @@ APK Android pribadi untuk menjalankan Codex CLI, Git, dan GitHub CLI langsung pa
 2. Pilih **Sesi → Periksa CLI**. Terminal harus menampilkan versi Bash, Git, GitHub CLI, Codex, dan ripgrep.
 3. Gunakan **Login GitHub** dan **Login ChatGPT**. Untuk ChatGPT, aplikasi membuka halaman OAuth di browser HP. Selesaikan login dan kembali ke Work Everywhere. Jika browser tertutup, ketuk **Buka login** untuk melanjutkan permintaan yang sama.
 4. Pilih **Buka Codex**, lalu pilih folder kerja. Saat pertama kali masuk, folder proyek masih kosong. Minta Codex mengkloning repo privat. Pada sesi berikutnya, pilih folder repo itu untuk melihat konteks branch. Menu **Sesi** juga menampilkan terminal yang sudah dibuka.
-5. Izinkan notifikasi agar hasil tugas dapat membuka sesi asal. Riwayat terminal aktif berada di layanan aplikasi. Android yang mematikan proses akan menghentikan PTY tersebut.
+5. Ketuk prompt terminal atau tombol **Ketik** untuk membuka keyboard HP. Masukkan perintah dan ketuk **↵** untuk mengirimnya.
+6. Izinkan notifikasi agar hasil tugas dapat membuka sesi asal. Riwayat terminal aktif berada di layanan aplikasi. Android yang mematikan proses akan menghentikan PTY tersebut.
 
 Paket native menggunakan awalan direktori Termux bawaan dan ID Android `com.termux`. APK memakai kunci privat sendiri. Periksa konflik dengan instalasi Termux lain sebelum memasang.
 

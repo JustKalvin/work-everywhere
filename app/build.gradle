@@ -11,8 +11,8 @@ android {
         applicationId 'com.termux'
         minSdk 26
         targetSdk 28
-        versionCode 3
-        versionName '0.1.2'
+        versionCode 4
+        versionName '0.1.3'
     }
     sourceSets.main {
         java.srcDir new File(upstream, 'terminal-emulator/src/main/java')
@@ -30,4 +30,5 @@ dependencies {
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
 }

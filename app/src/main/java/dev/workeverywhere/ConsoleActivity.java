@@ -15,7 +15,7 @@ import java.util.*;
 public class ConsoleActivity extends Activity {
     TerminalView terminal;
     TextView heading;
-    Button menu, browser;
+    Button menu, browser, keyboard;
     SessionService service;
     int selected;
     boolean bound;
@@ -50,8 +50,11 @@ public class ConsoleActivity extends Activity {
         bar.addView(heading, new LinearLayout.LayoutParams(0,-2,1));
         browser = button("Buka login", v -> openBrowser());
         bar.addView(browser);
+        keyboard = button("Ketik", v -> showTerminalKeyboard());
+        bar.addView(keyboard);
         screen.addView(bar);
         terminal = new TerminalView(this, null);
+        terminal.setFocusableInTouchMode(true);
         terminal.setTextSize(Math.round(14 * getResources().getDisplayMetrics().scaledDensity));
         terminal.setTerminalViewClient(new ViewInput());
         screen.addView(terminal, new LinearLayout.LayoutParams(-1,0,1));
@@ -100,6 +103,7 @@ public class ConsoleActivity extends Activity {
         contextLabel = "";
         terminal.attachSession(current());
         terminal.requestFocus();
+        getSystemService(InputMethodManager.class).restartInput(terminal);
         refreshContext(id);
         render();
     }
@@ -139,6 +143,7 @@ public class ConsoleActivity extends Activity {
             return;
         }
         TerminalSession s = current();
+        keyboard.setVisibility(s != null && s.isRunning() ? View.VISIBLE : View.GONE);
         String mode = s == null ? "" : service.modes.get(selected);
         boolean waiting = service != null && service.authorizationPage != null;
         browser.setVisibility((waiting || "github".equals(mode)) ? View.VISIBLE : View.GONE);
@@ -224,12 +229,18 @@ public class ConsoleActivity extends Activity {
         super.onDestroy();
     }
 
+    private void showTerminalKeyboard() {
+        TerminalSession session = current();
+        if (session == null || !session.isRunning() || !terminal.requestFocus()) return;
+        terminal.post(() -> {
+            if (terminal.hasWindowFocus() && terminal.hasFocus() && current() == session)
+                getSystemService(InputMethodManager.class).showSoftInput(terminal, 0);
+        });
+    }
+
     private class ViewInput extends TerminalCallbacks implements TerminalViewClient {
         public float onScale(float scale) { return 1; }
-        public void onSingleTapUp(MotionEvent e) {
-            terminal.requestFocus();
-            getSystemService(InputMethodManager.class).showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT);
-        }
+        public void onSingleTapUp(MotionEvent e) { showTerminalKeyboard(); }
         public boolean shouldBackButtonBeMappedToEscape() { return false; }
         public boolean shouldEnforceCharBasedInput() { return true; }
         public boolean shouldUseCtrlSpaceWorkaround() { return false; }
