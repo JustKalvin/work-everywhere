@@ -19,6 +19,12 @@ public class ConsoleActivity extends Activity {
     SessionService service;
     int selected;
     boolean bound;
+    final Runnable refreshBranch = new Runnable() {
+        public void run() {
+            if (current() != null && "agent".equals(service.modes.get(selected))) refreshContext(selected);
+            main.postDelayed(this, 4000);
+        }
+    };
     String contextLabel = "";
     final Handler main = new Handler(Looper.getMainLooper());
 
@@ -55,7 +61,10 @@ public class ConsoleActivity extends Activity {
             String input = seq[i];
             Button key = button(labels[i], v -> {
                 TerminalSession s = current();
-                if (s != null && s.isRunning()) s.write(input);
+                if (s != null && s.isRunning()) {
+                    if ("\r".equals(input)) service.submitted(selected);
+                    s.write(input);
+                }
             });
             key.setMinWidth(0); key.setMinimumWidth(0); key.setPadding(0,0,0,0);
             keys.addView(key, new LinearLayout.LayoutParams(0,-2,1));
@@ -162,6 +171,14 @@ public class ConsoleActivity extends Activity {
     }
     private void start(String mode, File dir) { select(service.open(mode, dir)); }
 
+    @Override public void onResume() {
+        super.onResume();
+        main.post(refreshBranch);
+    }
+    @Override public void onPause() {
+        main.removeCallbacks(refreshBranch);
+        super.onPause();
+    }
     @Override public void onDestroy() {
         if (service != null) service.listener = null;
         if (bound) unbindService(connection);
@@ -179,14 +196,20 @@ public class ConsoleActivity extends Activity {
         public boolean shouldUseCtrlSpaceWorkaround() { return false; }
         public boolean isTerminalViewSelected() { return true; }
         public void copyModeChanged(boolean copy) {}
-        public boolean onKeyDown(int code, KeyEvent e, TerminalSession s) { return false; }
+        public boolean onKeyDown(int code, KeyEvent e, TerminalSession s) {
+            if (code == KeyEvent.KEYCODE_ENTER && service != null) service.submitted(selected);
+            return false;
+        }
         public boolean onKeyUp(int code, KeyEvent e) { return false; }
         public boolean onLongPress(MotionEvent event) { return false; }
         public boolean readControlKey() { return false; }
         public boolean readAltKey() { return false; }
         public boolean readShiftKey() { return false; }
         public boolean readFnKey() { return false; }
-        public boolean onCodePoint(int point, boolean ctrl, TerminalSession s) { return false; }
+        public boolean onCodePoint(int point, boolean ctrl, TerminalSession s) {
+            if ((point == 10 || point == 13) && service != null) service.submitted(selected);
+            return false;
+        }
         public void onEmulatorSet() {}
     }
 }

@@ -15,6 +15,7 @@ public class SessionService extends Service {
     final Map<Integer,TerminalSession> sessions = new LinkedHashMap<>();
     final Map<Integer,File> folders = new HashMap<>();
     final Map<Integer,String> modes = new HashMap<>();
+    final Set<Integer> working = new HashSet<>();
     final LocalBinder binder = new LocalBinder();
     final Handler main = new Handler(Looper.getMainLooper());
     RuntimeFiles runtime;
@@ -69,7 +70,11 @@ public class SessionService extends Service {
                 if (name == null) return;
                 main.post(() -> {
                     for (int id : sessions.keySet())
-                        if (Integer.toString(id).equals(name)) report(id, "Tugas selesai");
+                        if (Integer.toString(id).equals(name)) {
+                            working.remove(id);
+                            updateForeground();
+                            report(id, "Giliran Codex selesai");
+                        }
                 });
             }
         };
@@ -78,7 +83,7 @@ public class SessionService extends Service {
 
     int open(String mode, File folder) {
         int id = getSharedPreferences("ui", 0).getInt("next", 2);
-        getSharedPreferences("ui", 0).edit().putInt("next", id + 1).commit();
+        getSharedPreferences("ui", 0).edit().putInt("next", id + 1).apply();
         List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
         environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
         String bash = new File(runtime.prefix, "bin/bash").getPath();
@@ -99,11 +104,19 @@ public class SessionService extends Service {
 
     private void changed() { if (listener != null) listener.run(); }
 
+    void submitted(int id) {
+        TerminalSession session = sessions.get(id);
+        if (session != null && session.isRunning() && "agent".equals(modes.get(id))) {
+            working.add(id);
+            updateForeground();
+        }
+    }
+
     private void updateForeground() {
         long active = sessions.values().stream().filter(TerminalSession::isRunning).count();
         // Releasing the activity leaves PTYs and their reader threads owned by the service.
-        if (active > 0 && !wake.isHeld()) wake.acquire();
-        if (active == 0 && wake.isHeld()) wake.release();
+        if (!working.isEmpty() && !wake.isHeld()) wake.acquire();
+        if (working.isEmpty() && wake.isHeld()) wake.release();
         startForeground(1, notification(CHANNEL, 0, "Work Everywhere", active + " sesi aktif"));
     }
 
@@ -126,11 +139,16 @@ public class SessionService extends Service {
         public void onTextChanged(TerminalSession s) { changed(); }
         public void onTitleChanged(TerminalSession s) { changed(); }
         public void onSessionFinished(TerminalSession s) {
+            working.remove(id);
             report(id, s.getExitStatus() == 0 ? "Sesi selesai" : "Sesi gagal (" + s.getExitStatus() + ")");
             changed();
             updateForeground();
         }
-        public void onBell(TerminalSession s) { report(id, "Periksa sesi Codex"); }
+        public void onBell(TerminalSession s) {
+            working.remove(id);
+            updateForeground();
+            report(id, "Periksa sesi Codex");
+        }
         public void onColorsChanged(TerminalSession s) { changed(); }
         public void onTerminalCursorStateChange(boolean state) {}
         public Integer getTerminalCursorStyle() { return null; }

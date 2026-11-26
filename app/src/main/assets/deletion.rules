@@ -1,0 +1,12 @@
+# Require a native Codex approval prompt for direct deletion commands.
+for command in ["rm", "rmdir", "unlink", "shred"]:
+    prefix_rule(pattern=[command], decision="prompt")
+for subcommand in ["rm", "clean"]:
+    prefix_rule(pattern=["git", subcommand], decision="prompt")
+for flag in ["-d", "-D", "--delete"]:
+    prefix_rule(pattern=["git", "branch", flag], decision="prompt")
+    prefix_rule(pattern=["git", "push", flag], decision="prompt")
+for resource in ["repo", "release", "issue", "label", "secret", "variable", "cache", "run", "ssh-key", "gpg-key"]:
+    prefix_rule(pattern=["gh", resource, "delete"], decision="prompt")
+for option in ["-X", "--method"]:
+    prefix_rule(pattern=["gh", "api", option, "DELETE"], decision="prompt")

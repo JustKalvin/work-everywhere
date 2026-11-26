@@ -41,6 +41,12 @@ final class RuntimeFiles {
         directory(new File(prefix, "tmp"));
         File codex = new File(home, ".codex");
         directory(codex);
+        File execRules = new File(codex, "rules");
+        directory(execRules);
+        try (InputStream source = context.getAssets().open("deletion.rules")) {
+            Files.copy(source, new File(execRules, "work-everywhere.rules").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
         File rules = new File(codex, "AGENTS.md");
         if (!rules.exists()) {
             try (InputStream source = context.getAssets().open("agent-rules.md")) {

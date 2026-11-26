@@ -3,6 +3,14 @@ case "$1" in
     github)
         gh auth login --hostname github.com --git-protocol https --web
         gh auth setup-git --hostname github.com
+        account=$(gh api user --jq '[.login, (.id | tostring)] | @tsv')
+        read -r login numeric_id <<< "$account"
+        if ! git config --global --get user.name >/dev/null; then
+            git config --global user.name "$login"
+        fi
+        if ! git config --global --get user.email >/dev/null; then
+            git config --global user.email "$numeric_id+$login@users.noreply.github.com"
+        fi
         ;;
     chatgpt) exec codex login --device-auth ;;
     diagnostics)
