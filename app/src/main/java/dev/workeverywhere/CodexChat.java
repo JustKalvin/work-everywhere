@@ -62,7 +62,7 @@ final class CodexChat {
         send.accept(obj("id", id, "method", method, "params", params));
     }
     void connected() {
-        if (!closed) request("initialize", obj("clientInfo", obj("name", "work_everywhere", "version", "0.2.1")));
+        if (!closed) request("initialize", obj("clientInfo", obj("name", "work_everywhere", "version", "0.2.2")));
     }
     void loadSkills() {
         if (closed || threadId == null || !skills.shouldLoad()) return;

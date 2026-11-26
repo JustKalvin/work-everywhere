@@ -11,8 +11,8 @@ android {
         applicationId 'com.termux'
         minSdk 26
         targetSdk 28
-        versionCode 7
-        versionName '0.2.1'
+        versionCode 8
+        versionName '0.2.2'
     }
     sourceSets.main {
         java.srcDir new File(upstream, 'terminal-emulator/src/main/java')
