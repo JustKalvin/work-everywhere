@@ -1,6 +1,10 @@
 package dev.workeverywhere;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.util.AtomicFile;
+import java.nio.charset.StandardCharsets;
 import android.system.Os;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -10,7 +14,7 @@ import java.util.*;
 import java.util.zip.*;
 
 final class RuntimeFiles {
-    final File prefix, home, projects;
+    final File prefix, home, projects, claudeSupport;
     private final Context context;
 
     RuntimeFiles(Context context) {
@@ -18,6 +22,7 @@ final class RuntimeFiles {
         prefix = new File(context.getFilesDir(), "usr");
         home = new File(context.getFilesDir(), "home");
         projects = new File(home, "projects");
+        claudeSupport = new File(context.getFilesDir(), "claude-support-v1");
     }
 
     static void directory(File dir) throws IOException {
@@ -32,11 +37,7 @@ final class RuntimeFiles {
     }
 
     void install() throws Exception {
-        if (!prefix.isDirectory()) {
-            File stage = Files.createTempDirectory(context.getFilesDir().toPath(), "runtime-").toFile();
-            unpack(stage);
-            if (!stage.renameTo(prefix)) throw new IOException("Cannot activate the CLI runtime");
-        }
+        installArchive(prefix, "runtime.zip");
         directory(projects);
         directory(new File(prefix, "tmp"));
         File codex = new File(home, ".codex");
@@ -47,7 +48,29 @@ final class RuntimeFiles {
             Files.copy(source, new File(execRules, "work-everywhere.rules").toPath(),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
-        File rules = new File(codex, "AGENTS.md");
+        installInstructions(new File(codex, "AGENTS.md"));
+        for (String name : new String[]{"session.sh", "work-browser", "work-notify"})
+            installAsset(name, new File(prefix, "bin/" + name), true);
+    }
+
+    void installClaude() throws Exception {
+        installArchive(claudeSupport, "claude-support.zip");
+        File claude = new File(home, ".claude");
+        directory(claude);
+        installInstructions(new File(claude, "CLAUDE.md"));
+        installAsset("work-browser", new File(claudeSupport, "bin/xdg-open"), true);
+        installAsset("claude-settings.json", new File(claudeSupport, "claude-settings.json"), false);
+        installAsset("work-claude", new File(prefix, "bin/claude"), true);
+    }
+
+    private void installAsset(String asset, File file, boolean executable) throws IOException {
+        try (InputStream source = context.getAssets().open(asset)) {
+            Files.copy(source, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        if (executable && !file.setExecutable(true, true)) throw new IOException("Cannot enable " + asset);
+    }
+
+    private void installInstructions(File rules) throws IOException {
         if (!rules.exists()) {
             try (InputStream source = context.getAssets().open("agent-rules.md")) {
                 Files.copy(source, rules.toPath());
@@ -55,10 +78,17 @@ final class RuntimeFiles {
         }
     }
 
-    private void unpack(File stage) throws Exception {
+    private void installArchive(File target, String asset) throws Exception {
+        if (target.isDirectory()) return;
+        File stage = Files.createTempDirectory(context.getFilesDir().toPath(), "runtime-").toFile();
+        unpack(stage, asset);
+        if (!stage.renameTo(target)) throw new IOException("Cannot activate " + asset);
+    }
+
+    private void unpack(File stage, String asset) throws Exception {
         JSONObject layout = null;
         byte[] buffer = new byte[131072];
-        try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(context.getAssets().open("runtime.zip")))) {
+        try (ZipInputStream in = new ZipInputStream(new BufferedInputStream(context.getAssets().open(asset)))) {
             for (ZipEntry entry; (entry = in.getNextEntry()) != null;) {
                 if (entry.getName().equals("runtime-layout.json")) {
                     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -83,6 +113,23 @@ final class RuntimeFiles {
             File file = child(stage, name);
             directory(file.getParentFile());
             Os.symlink(links.getString(name), file.getPath());
+        }
+    }
+
+    synchronized void updateClaudeDns() throws IOException {
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        LinkProperties link = connectivity.getLinkProperties(connectivity.getActiveNetwork());
+        StringBuilder servers = new StringBuilder();
+        if (link != null) for (java.net.InetAddress address : link.getDnsServers())
+            servers.append("nameserver ").append(address.getHostAddress()).append('\n');
+        AtomicFile file = new AtomicFile(new File(claudeSupport, "resolv.conf"));
+        FileOutputStream out = file.startWrite();
+        try {
+            out.write(servers.toString().getBytes(StandardCharsets.US_ASCII));
+            file.finishWrite(out);
+        } catch (IOException e) {
+            file.failWrite(out);
+            throw e;
         }
     }
 
@@ -116,6 +163,7 @@ final class RuntimeFiles {
         env.put("TERMINFO", usr + "/share/terminfo");
         env.put("LD_LIBRARY_PATH", usr + "/lib");
         env.put("BROWSER", usr + "/bin/work-browser");
+        env.put("WORK_CLAUDE_RUNTIME", claudeSupport.getAbsolutePath());
         return env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
     }
 }

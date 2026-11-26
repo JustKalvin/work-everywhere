@@ -17,6 +17,7 @@ case "$1" in
         git --version
         gh --version | head -1
         codex --version
+        if [[ -x "$PREFIX/bin/claude" ]]; then bash "$PREFIX/bin/claude" --installed-version; fi
         rg --version | head -1
         ;;
     clone)
@@ -27,7 +28,7 @@ case "$1" in
             exit 1
         fi
         git clone -- "https://github.com/$3.git" "$target"
-        printf '\nRepo tersimpan di %s/%s\nPilih Sesi → Buka Codex → Folder HP untuk membukanya.\n' "$PWD" "$target"
+        printf '\nRepo tersimpan di %s/%s\nKetuk Buka folder, pilih Codex atau Claude Code, lalu pilih repo ini.\n' "$PWD" "$target"
         ;;
     agent)
         # The PTY can still launch Bash after a failed chdir (for example, if an SD card was removed).
@@ -36,5 +37,9 @@ case "$1" in
             -c "notify=[\"$PREFIX/bin/work-notify\"]" \
             -c 'tui.notifications=["approval-requested"]' \
             -c 'tui.notification_method="bel"'
+        ;;
+    claude)
+        cd -- "$2"
+        exec bash "$PREFIX/bin/claude" --settings "$WORK_CLAUDE_RUNTIME/claude-settings.json"
         ;;
 esac

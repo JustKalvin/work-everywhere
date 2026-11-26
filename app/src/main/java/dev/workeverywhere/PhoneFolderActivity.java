@@ -72,7 +72,7 @@ public class PhoneFolderActivity extends Activity {
     private void refresh() {
         ++requestId;
         if (!hasStorageAccess()) {
-            location.setText("Agar Git dan Codex bisa mengubah file langsung di folder pilihanmu, izinkan Work Everywhere mengakses penyimpanan bersama HP.");
+            location.setText("Agar Git dan agent bisa mengubah file langsung di folder pilihanmu, izinkan Work Everywhere mengakses penyimpanan bersama HP.");
             list.setVisibility(View.GONE);
             action.setVisibility(View.VISIBLE);
             action.setEnabled(true);

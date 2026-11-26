@@ -1,0 +1,47 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+support=${WORK_CLAUDE_RUNTIME:?}
+version=2.1.326
+binary="$support/$version/claude"
+checksum=827b08bda7ed682685ee770e0e61f8c128d3c951486e96348663893dca5bae41
+
+if [[ ${1:-} == --installed-version && ! -x "$binary" ]]; then
+    printf 'Claude Code %s · akan diunduh saat pertama dibuka\n' "$version"
+    exit 0
+fi
+if [[ ! -x "$binary" ]]; then
+    (
+        flock -x 9
+        [[ ! -x "$binary" ]] || exit 0
+        mkdir -p -- "$support/$version"
+        printf 'Mengunduh Claude Code %s dari Anthropic (sekitar 157 MiB)…\n' "$version"
+        url="https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-$version.tgz"
+        # Stream the archive. Only a verified, complete executable gets its final name.
+        if ! curl --fail --location --progress-bar --proto '=https' --proto-redir '=https' --connect-timeout 25 "$url" |
+            tar -xzOf - package/claude > "$binary.part"; then
+            printf 'Unduhan terputus. Periksa koneksi, lalu buka sesi Claude Code baru untuk mencoba lagi.\n' >&2
+            exit 1
+        fi
+        if ! printf '%s  %s\n' "$checksum" "$binary.part" | sha256sum -c --status -; then
+            printf 'Verifikasi berkas Claude Code gagal. Buka sesi baru untuk mengunduh ulang.\n' >&2
+            exit 1
+        fi
+        chmod 700 "$binary.part"
+        mv -f -- "$binary.part" "$binary"
+    ) 9>"$support/install.lock"
+fi
+
+export PROOT_LOADER="$support/libexec/proot/loader" PROOT_TMP_DIR="$TMPDIR"
+export LD_LIBRARY_PATH="$support/lib:$PREFIX/lib"
+export DISABLE_AUTOUPDATER=1 USE_BUILTIN_RIPGREP=0
+export CLAUDE_CODE_SHELL="$SHELL" CLAUDE_CODE_TMPDIR="$TMPDIR"
+export NODE_EXTRA_CA_CERTS="$SSL_CERT_FILE"
+export PATH="$support/$version:$support/bin:$PATH:/bin:/usr/bin"
+binds=()
+for path in /dev /proc /sys /data /storage /sdcard /mnt /system /apex /vendor /product /system_ext /odm /linkerconfig; do
+    if [[ -d "$path" ]]; then binds+=(-b "$path"); fi
+done
+binds+=(-b "$TMPDIR:/tmp" -b "$SHELL:/bin/bash" -b "$support/resolv.conf:/etc/resolv.conf"
+        -b "$SSL_CERT_FILE:/etc/ssl/certs/ca-certificates.crt")
+if [[ ${1:-} == --installed-version ]]; then set -- --version; fi
+exec "$support/bin/proot" --kill-on-exit -r "$support/root" "${binds[@]}" -w "$PWD" "$binary" "$@"

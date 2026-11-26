@@ -2,6 +2,10 @@
 # The CLI prints its URL and device code in the terminal. The login screen
 # also has a browser button for devices that restrict background launches.
 case "$1" in
+    https://claude.com/*|https://claude.ai/*|https://platform.claude.com/*|https://console.anthropic.com/*)
+        [ -n "$WORK_EVENT_FILE" ] || exit 1
+        umask 077
+        printf '%s\n' "$1" > "$WORK_EVENT_FILE.login" ;;
     https://github.com/*|https://auth.openai.com/*|https://chatgpt.com/*)
         exec /system/bin/am start --user 0 -a android.intent.action.VIEW -d "$1" ;;
     *) exit 1 ;;

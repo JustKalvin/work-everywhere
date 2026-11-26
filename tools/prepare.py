@@ -39,8 +39,8 @@ def fetch(urls, checksum):
     raise ValueError(f"Missing or corrupt pinned download: {urls[0]}")
 
 
-def dependency_files():
-    records = json.loads((ROOT / "runtime.lock.json").read_text())
+def dependency_files(lock="runtime.lock.json"):
+    records = json.loads((ROOT / lock).read_text())
     def download(record):
         return fetch([mirror + record["file"] for mirror in MIRRORS], record["sha256"])
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -75,7 +75,7 @@ def relative_path(name):
     return relative
 
 
-def write_runtime(packages, destination):
+def write_runtime(packages, destination, alpine=None):
     links, executable, files = {}, [], set()
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as out:
         for package in packages:
@@ -97,11 +97,46 @@ def write_runtime(packages, destination):
                         files.add(name)
                         if entry.mode & 0o111:
                             executable.append(name)
-        links.setdefault("bin/sh", "dash")
-        required = {"bin/bash", "bin/codex", "bin/gh", "bin/git", "bin/rg"}
+        if alpine is None:
+            links.setdefault("bin/sh", "dash")
+            required = {"bin/bash", "bin/codex", "bin/gh", "bin/git", "bin/rg"}
+        else:
+            # Only the musl loader and a minimal shell are needed by the official Linux ARM64 CLI.
+            guest = {"lib/ld-musl-aarch64.so.1", "bin/busybox", "etc/passwd", "etc/group"}
+            with tarfile.open(alpine, "r:gz") as archive:
+                for entry in archive:
+                    name = entry.name.removeprefix("./")
+                    if name not in guest or not entry.isfile():
+                        continue
+                    path = "root/" + name
+                    out.writestr(path, archive.extractfile(entry).read())
+                    files.add(path)
+                    if entry.mode & 0o111:
+                        executable.append(path)
+            links.update({"root/lib/libc.musl-aarch64.so.1": "ld-musl-aarch64.so.1",
+                          "root/bin/sh": "busybox", "root/usr/bin/env": "../../bin/busybox"})
+            required = {"bin/proot", "libexec/proot/loader", *("root/" + name for name in guest)}
         if missing := required - files - links.keys():
             raise ValueError(f"Missing executables: {missing}")
         out.writestr("runtime-layout.json", json.dumps({"links": links, "executable": executable}))
+
+def prepare_claude(assets):
+    alpine = fetch(["https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz"],
+                   "3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473")
+    pending = BUILD / "claude-support.pending.zip"
+    write_runtime(dependency_files("claude-support.lock.json"), pending, alpine)
+    notices = {
+        "musl": ("https://raw.githubusercontent.com/ifduyue/musl/v1.2.5/COPYRIGHT",
+                 "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"),
+        "busybox": ("https://raw.githubusercontent.com/mirror/busybox/371fe9f71d445d18be28c82a2a6d82115c8af19d/LICENSE",
+                    "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548"),
+        "proot": ("https://raw.githubusercontent.com/termux/proot/v5.1.107.102/COPYING",
+                  "0ffa6454acbe7e410ac6f0007df83b9b3161fe55484c1f4b87487c0f2d228a6d"),
+    }
+    with zipfile.ZipFile(pending, "a", zipfile.ZIP_DEFLATED) as out:
+        for name, (url, checksum) in notices.items():
+            out.write(fetch([url], checksum), f"share/doc/{name}/COPYING")
+    pending.replace(assets / "claude-support.zip")
 
 
 def main():
@@ -123,6 +158,7 @@ def main():
     pending = BUILD / "runtime.pending.zip"
     write_runtime(dependency_files(), pending)
     pending.replace(assets / "runtime.zip")
+    prepare_claude(assets)
     print("Prepared ARM64 terminal and offline CLI runtime.")
 
 

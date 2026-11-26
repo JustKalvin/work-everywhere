@@ -82,6 +82,66 @@ public class WorkspaceFlowTest {
     public static class RecordingService extends SessionService {
         final java.util.List<File> requested = new java.util.ArrayList<>();
         @Override void signIn(File folder) { requested.add(folder); }
+        @Override int open(String mode, File folder) {
+            int id = folders.size() + 2;
+            folders.put(id, folder);
+            modes.put(id, mode);
+            return id;
+        }
+    }
+
+    @Test public void claudeWorkspaceAndParallelSessionUseClaudeWithoutCodexLogin() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
+        try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
+            ConsoleActivity activity = controller.get();
+            RecordingService service = Robolectric.buildService(RecordingService.class).get();
+            service.runtime = new RuntimeFiles(activity);
+            service.ready = true;
+            activity.service = service;
+            activity.menu.setEnabled(true);
+            activity.menu.performClick();
+            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Buka Claude Code");
+            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Folder HP");
+            int request = shadowOf(activity).getNextStartedActivityForResult().requestCode;
+            File folder = Files.createTempDirectory("claude-project").toFile();
+            activity.onActivityResult(request, Activity.RESULT_OK, new Intent().putExtra(PhoneFolderActivity.FOLDER, folder.getPath()));
+            activity.menu.performClick();
+            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Sesi baru di folder ini");
+            assertEquals(2, service.folders.size());
+            assertTrue(service.requested.isEmpty());
+            for (int id : service.folders.keySet()) {
+                assertEquals(folder, service.folders.get(id));
+                assertEquals("claude", service.modes.get(id));
+            }
+        }
+    }
+
+    @Test public void claudeBrowserHandoffRequiresAnOfficialHttpsOrigin() {
+        assertTrue(SessionService.isClaudeAuthorization(java.net.URI.create("https://claude.com/oauth/authorize")));
+        for (String url : new String[]{"http://claude.com/", "https://claude.ai.evil.test/", "https://user@claude.ai/", "https://claude.ai:1234/"})
+            assertFalse(SessionService.isClaudeAuthorization(java.net.URI.create(url)));
+    }
+
+    @Test public void claudeLoginAndWakeLockFollowTheOriginatingSession() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        SessionService service = Robolectric.buildService(SessionService.class).get();
+        service.wake = app.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "test:claude");
+        File events = Files.createTempDirectory("claude-events").toFile();
+        service.sessions.put(2, new TerminalSession("bash", "/", new String[0], new String[0], 80, null));
+        service.modes.put(2, "claude");
+        File login = new File(events, "2.login");
+        Files.write(login.toPath(), "https://claude.com/cai/oauth/authorize?state=test".getBytes("UTF-8"));
+        service.handleEvent(events, "2.login");
+        assertEquals("claude.com", service.claudeLoginPages.get(2).getHost());
+        assertTrue(service.pendingClaudeBrowser.contains(2));
+        assertEquals(0L, login.length());
+        for (String event : new String[]{"working", "approval", "done"}) {
+            Files.write(new File(events, "2").toPath(), event.getBytes("UTF-8"));
+            service.handleEvent(events, "2");
+            assertEquals(!"done".equals(event), service.wake.isHeld());
+        }
+        assertTrue(service.claudeLoginPages.isEmpty());
     }
 
     @Test public void openAndAdditionalSessionsRequestTheSameFolder() throws Exception {

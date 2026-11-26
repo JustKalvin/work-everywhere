@@ -57,6 +57,6 @@ if __name__ == "__main__":
         shell("am", "start", "-W", "--activity-reorder-to-front", "-n", package + "/dev.workeverywhere.ConsoleActivity")
         tap("Sesi")
         tap("Periksa CLI")
-    expected = ("GNU bash", "git version", "gh version", "codex-cli", "ripgrep")
+    expected = ("GNU bash", "git version", "gh version", "codex-cli", "Claude Code", "ripgrep")
     wait_for(lambda n: all(s in n.get("content-desc", "") for s in expected))
-    print("PASS: Bash, Git, gh, Codex, and ripgrep launched in the on-device PTY.")
+    print("PASS: The on-device PTY reported Bash, Git, gh, Codex, Claude Code installation status, and ripgrep.")

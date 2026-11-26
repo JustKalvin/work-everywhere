@@ -2,10 +2,12 @@ package dev.workeverywhere;
 
 import android.app.*;
 import android.content.*;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.*;
 import com.termux.terminal.*;
 import java.io.*;
-import java.nio.file.Files;
 import java.util.*;
 
 public class SessionService extends Service {
@@ -15,14 +17,18 @@ public class SessionService extends Service {
     final Map<Integer,TerminalSession> sessions = new LinkedHashMap<>();
     final Map<Integer,File> folders = new LinkedHashMap<>();
     final Map<Integer,String> modes = new HashMap<>();
+    final Map<Integer,java.net.URI> claudeLoginPages = new HashMap<>();
+    final Set<Integer> pendingClaudeBrowser = new HashSet<>();
     final Set<Integer> working = new HashSet<>();
     final LocalBinder binder = new LocalBinder();
     final Handler main = new Handler(Looper.getMainLooper());
     RuntimeFiles runtime;
     FileObserver observer;
+    ConnectivityManager.NetworkCallback dnsCallback;
     PowerManager.WakeLock wake;
     boolean ready;
     String error;
+    String claudeError;
     Runnable listener;
     CodexBrowserLogin login;
     java.net.URI authorizationPage;
@@ -51,17 +57,19 @@ public class SessionService extends Service {
         new Thread(() -> {
             try {
                 runtime.install();
-                for (String name : new String[]{"session.sh", "work-browser", "work-notify"}) {
-                    File file = new File(runtime.prefix, "bin/" + name);
-                    try (InputStream in = getAssets().open(name)) {
-                        Files.copy(in, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    }
-                    if (!file.setExecutable(true, true)) throw new IOException("Cannot enable " + name);
-                }
+                try { runtime.installClaude(); }
+                catch (Exception e) { claudeError = "Claude Code gagal disiapkan: " + e.getMessage(); }
                 File events = new File(getFilesDir(), EVENTS);
                 RuntimeFiles.directory(events);
                 main.post(() -> {
                     observeEvents(events);
+                    if (claudeError == null) {
+                        dnsCallback = new ConnectivityManager.NetworkCallback() {
+                            @Override public void onLinkPropertiesChanged(Network network, LinkProperties link) { refreshClaudeDns(); }
+                            @Override public void onLost(Network network) { refreshClaudeDns(); }
+                        };
+                        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(dnsCallback);
+                    }
                     ready = true;
                     changed();
                     updateForeground();
@@ -74,19 +82,62 @@ public class SessionService extends Service {
 
     private void observeEvents(File directory) {
         observer = new FileObserver(directory.getPath(), FileObserver.CLOSE_WRITE) {
-            public void onEvent(int event, String name) {
-                if (name == null) return;
-                main.post(() -> {
-                    for (int id : sessions.keySet())
-                        if (Integer.toString(id).equals(name)) {
-                            working.remove(id);
-                            updateForeground();
-                            report(id, "Giliran Codex selesai");
-                        }
-                });
+            public void onEvent(int flags, String name) {
+                if (name != null) main.post(() -> handleEvent(directory, name));
             }
         };
         observer.startWatching();
+    }
+
+    void handleEvent(File directory, String name) {
+        boolean loginLink = name.endsWith(".login");
+        int id;
+        try { id = Integer.parseInt(loginLink ? name.substring(0, name.length()-6) : name); }
+        catch (NumberFormatException ignored) { return; }
+        if (!sessions.containsKey(id)) return;
+        File file = new File(directory, name);
+        boolean claude = "claude".equals(modes.get(id));
+        if (loginLink) {
+            if (claude) readClaudeLogin(id, file);
+            return;
+        }
+        if (file.length() > 32) return;
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String event = reader.readLine();
+            if ("working".equals(event)) {
+                claudeLoginPages.remove(id);
+                pendingClaudeBrowser.remove(id);
+                working.add(id);
+                changed();
+            } else if ("approval".equals(event) || "done".equals(event)) {
+                if ("done".equals(event)) working.remove(id);
+                String agent = claude ? "Claude Code" : "Codex";
+                report(id, "approval".equals(event) ? agent + " meminta izin" : "Giliran " + agent + " selesai");
+            } else return;
+            updateForeground();
+        } catch (IOException ignored) { /* A session can finish while its event is queued. */ }
+    }
+
+    private void readClaudeLogin(int id, File file) {
+        if (file.length() == 0 || file.length() > 16384) return;
+        try (RandomAccessFile payload = new RandomAccessFile(file, "rw")) {
+            String line = payload.readLine();
+            payload.setLength(0);
+            if (line == null) return;
+            java.net.URI page = java.net.URI.create(line);
+            if (isClaudeAuthorization(page)) {
+                claudeLoginPages.put(id, page);
+                pendingClaudeBrowser.add(id);
+                changed();
+            }
+        } catch (IOException | IllegalArgumentException ignored) { /* Ignore incomplete browser requests. */ }
+    }
+
+    static boolean isClaudeAuthorization(java.net.URI page) {
+        return "https".equalsIgnoreCase(page.getScheme()) && page.getUserInfo() == null
+            && (page.getPort() == -1 || page.getPort() == 443)
+            && ("claude.com".equals(page.getHost()) || "claude.ai".equals(page.getHost()) || "platform.claude.com".equals(page.getHost())
+                || "console.anthropic.com".equals(page.getHost()));
     }
 
     int open(String mode, File folder) {
@@ -98,6 +149,7 @@ public class SessionService extends Service {
         getSharedPreferences("ui", 0).edit().putInt("next", id + 1).apply();
         folders.put(id, folder);
         modes.put(id, mode);
+        if (claudeError == null && ("claude".equals(mode) || "diagnostics".equals(mode))) refreshClaudeDns();
         List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
         environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
         String bash = new File(runtime.prefix, "bin/bash").getPath();
@@ -109,11 +161,18 @@ public class SessionService extends Service {
         return id;
     }
 
+    private void refreshClaudeDns() {
+        try { runtime.updateClaudeDns(); }
+        catch (IOException e) { android.util.Log.w("WorkEverywhere", "Cannot update Claude DNS configuration"); }
+    }
+
     void removeSession(int id) {
         TerminalSession session = sessions.remove(id);
         if (session == null) return;
         folders.remove(id);
         modes.remove(id);
+        claudeLoginPages.remove(id);
+        pendingClaudeBrowser.remove(id);
         working.remove(id);
         if (sessionAfterLogin == id) sessionAfterLogin = 0;
         int pid = session.getPid();
@@ -140,7 +199,7 @@ public class SessionService extends Service {
     String label(int id) {
         File folder = folders.get(id);
         String mode = modes.get(id);
-        String name = "agent".equals(mode) ? "Terminal Codex" : mode;
+        String name = "agent".equals(mode) ? "Terminal Codex" : "claude".equals(mode) ? "Claude Code" : mode;
         return "#" + id + "  " + (folder == null ? "" : folder.getName()) + " · " + name;
     }
 
@@ -235,12 +294,14 @@ public class SessionService extends Service {
         public void onSessionFinished(TerminalSession s) {
             if (!sessions.containsKey(id)) return;
             working.remove(id);
+            pendingClaudeBrowser.remove(id);
+            claudeLoginPages.remove(id);
             report(id, s.getExitStatus() == 0 ? "Sesi selesai" : "Sesi gagal (" + s.getExitStatus() + ")");
             changed();
             updateForeground();
         }
         public void onBell(TerminalSession s) {
-            if (!sessions.containsKey(id)) return;
+            if (!sessions.containsKey(id) || "claude".equals(modes.get(id))) return;
             working.remove(id);
             updateForeground();
             report(id, "Periksa sesi Codex");
@@ -255,6 +316,7 @@ public class SessionService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int id) { return START_NOT_STICKY; }
     @Override public void onDestroy() {
         cancelLogin(null);
+        if (dnsCallback != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(dnsCallback);
         if (observer != null) observer.stopWatching();
         for (TerminalSession s : sessions.values()) if (s.isRunning()) s.finishIfRunning();
         if (wake != null && wake.isHeld()) wake.release();
