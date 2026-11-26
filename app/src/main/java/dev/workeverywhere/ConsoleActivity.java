@@ -84,7 +84,7 @@ public class ConsoleActivity extends Activity {
         screen.addView(bar);
         View rule = new View(this); rule.setBackgroundColor(style.border);
         screen.addView(rule,new LinearLayout.LayoutParams(-1,style.dp(1)));
-        chatPane = new ChatPane(this,style,this::chooseWorkspace,() -> pickPhoneFolder(true));
+        chatPane = new ChatPane(this,style,this::chooseWorkspace,() -> pickPhoneFolder(true),folder -> service.signIn(folder));
         screen.addView(chatPane,new LinearLayout.LayoutParams(-1,0,1));
         terminal = new TerminalView(this, null);
         terminal.setFocusableInTouchMode(true);

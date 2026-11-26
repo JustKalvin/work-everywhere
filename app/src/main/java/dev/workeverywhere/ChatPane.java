@@ -9,6 +9,8 @@ import android.view.*;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
+import java.io.File;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import io.noties.markwon.*;
@@ -20,15 +22,19 @@ final class ChatPane extends LinearLayout {
     private final ScrollView scroll;
     private final TextView title, status;
     private final Button open, clone, approval;
+    private final CompletionPanel completions;
+    private final Button slash, dollar;
+    private final Consumer<File> newChat;
     final EditText input;
     private final SendButton send;
     private final List<TextView> bodies = new ArrayList<>();
     private CodexChat chat;
     private CodexChat.Approval visibleApproval;
 
-    ChatPane(Activity context, ChatStyle s, Runnable browse, Runnable cloneRepo) {
+    ChatPane(Activity context, ChatStyle s, Runnable browse, Runnable cloneRepo, Consumer<File> newChat) {
         super(context);
         this.style = s;
+        this.newChat = newChat;
         markdown = Markwon.builder(context).usePlugin(new AbstractMarkwonPlugin() {
             @Override public void configureConfiguration(MarkwonConfiguration.Builder builder) {
                 builder.linkResolver((view, link) -> {
@@ -74,11 +80,24 @@ final class ChatPane extends LinearLayout {
         footer.addView(status);
         approval = s.button("Tinjau permintaan izin",false,v -> reviewApproval());
         footer.addView(approval, new LayoutParams(-1,dp(48)));
+        completions = new CompletionPanel(context, s, this::chooseCompletion, this::retryCatalog);
+        LayoutParams panelLayout = new LayoutParams(-1,-2);
+        panelLayout.bottomMargin = dp(4);
+        footer.addView(completions,panelLayout);
         composeBox = new LinearLayout(context);
         composeBox.setGravity(Gravity.BOTTOM);
         composeBox.setPadding(dp(7),dp(5),dp(5),dp(5));
         composeBox.setBackground(s.shape(s.surface,26,s.border));
-        input = new EditText(context);
+        slash = shortcut("/", "Tampilkan perintah chat");
+        dollar = shortcut("$", "Sisipkan skill");
+        composeBox.addView(slash,new LayoutParams(dp(40),dp(48)));
+        composeBox.addView(dollar,new LayoutParams(dp(40),dp(48)));
+        input = new EditText(context) {
+            @Override protected void onSelectionChanged(int start,int end) {
+                super.onSelectionChanged(start,end);
+                updateCompletions();
+            }
+        };
         input.setHint("Kirim pesan ke Codex…"); input.setTextSize(16);
         input.setContentDescription("Pesan untuk Codex");
         input.setTextColor(s.ink); input.setHintTextColor(s.muted);
@@ -96,6 +115,7 @@ final class ChatPane extends LinearLayout {
             public void onTextChanged(CharSequence value,int start,int before,int count) {
                 if (chat != null) chat.draft = value.toString();
                 updateSend();
+                updateCompletions();
             }
             public void afterTextChanged(Editable text) {}
         });
@@ -108,14 +128,117 @@ final class ChatPane extends LinearLayout {
     }
 
     private int dp(int v) { return style.dp(v); }
+    private Button shortcut(String symbol, String description) {
+        Button button = style.button(symbol,false,v -> {
+            if (chat == null) return;
+            input.requestFocus();
+            int start = Math.max(0,Math.min(input.getSelectionStart(),input.getSelectionEnd()));
+            int end = Math.max(start,Math.max(input.getSelectionStart(),input.getSelectionEnd()));
+            boolean skill = symbol.equals("$");
+            boolean leadSpace = skill && start>0 && !Character.isWhitespace(input.getText().charAt(start-1));
+            boolean trailSpace = skill && end<input.length() && !Character.isWhitespace(input.getText().charAt(end));
+            String prefix = (leadSpace ? " " : "")+symbol;
+            replace(start,end,prefix+(trailSpace ? " " : ""));
+            input.setSelection(start+prefix.length());
+            getContext().getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(input,0);
+        });
+        button.setContentDescription(description);
+        button.setTextColor(style.accent);
+        button.setPadding(0,0,0,0);
+        button.setBackground(style.touch(style.surface,18,0));
+        return button;
+    }
+    private void replace(int start,int end,String value) {
+        input.getText().replace(start,end,value);
+        input.setSelection(start+value.length());
+    }
+    private ChatCompletions token() {
+        if (chat == null || chat.closed || input == null || input.getSelectionStart()!=input.getSelectionEnd()) return null;
+        return ChatCompletions.at(input.getText().toString(),input.getSelectionStart());
+    }
+    private void updateCompletions() {
+        if (input == null || completions == null) return;
+        slash.setEnabled(chat != null && !chat.closed && input.length()==0);
+        dollar.setEnabled(chat != null && !chat.closed);
+        ChatCompletions token = token();
+        if (token == null) { completions.setVisibility(GONE); return; }
+        List<ChatCompletions.Option> items = ChatCompletions.COMMANDS;
+        String empty = "Tidak ada perintah chat yang cocok.";
+        ChatCompletions.Catalog catalog = null;
+        if (token.kind == ChatCompletions.Kind.SKILL) {
+            chat.loadSkills();
+            catalog = chat.skills;
+            empty = token.query.equals("$") ? "Belum ada skill aktif di folder ini." : "Tidak ada skill yang cocok.";
+        } else if (token.kind == ChatCompletions.Kind.MODEL) {
+            chat.loadModels();
+            catalog = chat.models;
+            empty = "Tidak ada model yang cocok.";
+        }
+        if (catalog != null) {
+            if (!catalog.error.isEmpty()) {
+                completions.display(Collections.emptyList(),catalog.error,true);
+                return;
+            }
+            if (!catalog.loaded) {
+                completions.display(Collections.emptyList(),token.kind == ChatCompletions.Kind.SKILL ? "Memuat skill…" : "Memuat model…",false);
+                return;
+            }
+            items = catalog.options;
+        }
+        List<ChatCompletions.Option> matches = token.filter(items);
+        completions.display(matches,matches.isEmpty() ? empty : "",false);
+    }
+    private void retryCatalog() {
+        ChatCompletions token = token();
+        if (token == null) return;
+        if (token.kind == ChatCompletions.Kind.SKILL) chat.skills.reset();
+        if (token.kind == ChatCompletions.Kind.MODEL) chat.models.reset();
+        updateCompletions();
+    }
+    private void chooseCompletion(ChatCompletions.Option option) {
+        ChatCompletions token = token();
+        if (token == null) return;
+        if (token.kind == ChatCompletions.Kind.MODEL) {
+            if (chat.pickModel(option.value)) input.setText("");
+            else if (chat.busy) Toast.makeText(getContext(),"Tunggu hingga respons selesai untuk mengganti model.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (token.kind == ChatCompletions.Kind.SKILL) chat.pickSkill(option);
+        int end = token.end;
+        boolean followedBySpace = end < input.length() && input.getText().charAt(end)==' ';
+        String separator = end == input.length() || followedBySpace ? " " : "";
+        replace(token.start,end+(followedBySpace ? 1 : 0),option.label+separator);
+        input.requestFocus();
+    }
     private LinearLayout column() {
         LinearLayout layout = new LinearLayout(getContext());
         layout.setOrientation(VERTICAL);
         return layout;
     }
     private void submit() {
-        if (chat == null) return;
-        if (chat.submit(input.getText().toString())) {
+        if (chat == null || chat.closed || chat.busy || chat.threadId == null) return;
+        String text = input.getText().toString();
+        String command = text.trim().toLowerCase(Locale.ROOT);
+        if (command.equals("/") || command.equals("$")) { replace(0,input.length(),command); return; }
+        if (command.equals("/skills") || command.equals("/model")) {
+            replace(0,input.length(),command.equals("/skills") ? "$" : "/model ");
+            return;
+        }
+        if (command.startsWith("/model ")) {
+            if (chat.pickModel(text.trim().substring(7).trim())) input.setText("");
+            else Toast.makeText(getContext(),"Pilih model dari daftar.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (command.equals("/new")) {
+            input.setText("");
+            newChat.accept(chat.folder);
+            return;
+        }
+        if (command.matches("/[a-z][a-z-]*") && ChatCompletions.COMMANDS.stream().noneMatch(o -> o.label.equals(command))) {
+            Toast.makeText(getContext(),"Perintah ini belum tersedia di chat. Buka /help atau Terminal Codex.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (chat.submit(text)) {
             input.setText("");
             scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
         }
@@ -163,6 +286,7 @@ final class ChatPane extends LinearLayout {
         footer.setVisibility(home && status.getVisibility() == GONE ? GONE : VISIBLE);
         if (!home) renderMessages(switched);
         updateSend();
+        updateCompletions();
     }
     private void renderMessages(boolean switched) {
         boolean follow = switched || !scroll.canScrollVertically(1);

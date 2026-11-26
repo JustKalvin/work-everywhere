@@ -89,4 +89,63 @@ public class CodexChatTest {
         assertEquals("main",out.get(count).getJSONObject("result").getJSONObject("answers")
             .getJSONObject("branch").getJSONArray("answers").getString(0));
     }
+    @Test public void skillLookupUsesTheThreadFolderAndSendsOnlyReferencedEnabledSkills() throws Exception {
+        connect();
+        chat.loadSkills();
+        chat.loadSkills();
+        assertEquals(4,out.size());
+        assertEquals("skills/list",out.get(3).getString("method"));
+        assertEquals(folder.getAbsolutePath(),out.get(3).getJSONObject("params").getJSONArray("cwds").getString(0));
+        assertTrue(chat.submit("Gunakan $test-doc dan $test-doc. Abaikan $HOME."));
+        assertEquals(4,out.size());
+        JSONArray available = new JSONArray()
+            .put(obj("name","test-doc","path","/repo/docs/SKILL.md","enabled",true))
+            .put(obj("name","hidden","path","/repo/off/SKILL.md","enabled",false));
+        chat.accept(obj("id",3,"result",obj("data",new JSONArray()
+            .put(obj("cwd",folder.getPath(),"skills",available))
+            .put(obj("cwd",new File("unrelated").getAbsolutePath(),"skills",available)))));
+        assertEquals(1,chat.skills.options.size());
+        JSONArray payload=out.get(4).getJSONObject("params").getJSONArray("input");
+        assertEquals(2,payload.length());
+        assertEquals("skill",payload.getJSONObject(1).getString("type"));
+        assertEquals("test-doc",payload.getJSONObject(1).getString("name"));
+        assertEquals("/repo/docs/SKILL.md",payload.getJSONObject(1).getString("path"));
+    }
+    @Test public void skillWithTheSameNameKeepsTheSelectedPathAndEditedOutSkillsAreOmitted() throws Exception {
+        connect();
+        chat.skills.loaded=true;
+        ChatCompletions.Option local=new ChatCompletions.Option("$design","Local","/repo/design/SKILL.md");
+        ChatCompletions.Option personal=new ChatCompletions.Option("$design","Personal","/home/design/SKILL.md");
+        chat.skills.options.add(local); chat.skills.options.add(personal);
+        chat.pickSkill(personal);
+        assertTrue(chat.submit("$design tolong review"));
+        assertEquals(personal.value,out.get(3).getJSONObject("params").getJSONArray("input").getJSONObject(1).getString("path"));
+        chat.accept(obj("method","turn/completed","params",obj("threadId","thread-A","turn",obj("status","completed"))));
+        chat.pickSkill(local);
+        assertTrue(chat.submit("Pesan biasa"));
+        assertEquals(1,out.get(4).getJSONObject("params").getJSONArray("input").length());
+        chat.accept(obj("method","skills/changed","params",obj()));
+        assertFalse(chat.skills.loaded);
+    }
+    @Test public void slashActionsUseRealProtocolAndSelectedModelAppliesToFutureTurns() throws Exception {
+        connect();
+        assertTrue(chat.submit("/status"));
+        assertTrue(chat.messages.get(1).text.contains(folder.getPath()));
+        assertEquals(3,out.size());
+        chat.loadModels();
+        chat.accept(obj("id",3,"result",obj("nextCursor","page-2","data",new JSONArray())));
+        assertEquals("page-2",out.get(4).getJSONObject("params").getString("cursor"));
+        chat.accept(obj("id",4,"result",obj("data",new JSONArray()
+            .put(obj("model","example","displayName","Example","hidden",false)))));
+        assertTrue(chat.pickModel("example"));
+        assertTrue(chat.submit("Tes"));
+        assertEquals("example",out.get(5).getJSONObject("params").getString("model"));
+        chat.accept(obj("method","turn/completed","params",obj("threadId","thread-A","turn",obj("status","completed"))));
+        assertTrue(chat.submit("/review"));
+        assertEquals("review/start",out.get(6).getString("method"));
+        chat.accept(obj("id",6,"error",obj("message","Folder belum punya repo")));
+        assertFalse(chat.busy);
+        assertTrue(chat.submit("/compact"));
+        assertEquals("thread/compact/start",out.get(7).getString("method"));
+    }
 }

@@ -4,6 +4,7 @@ import org.json.*;
 import java.io.File;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
 
 /** Conversation state belongs to the service. All mutations run on its main looper. */
 final class CodexChat {
@@ -32,7 +33,13 @@ final class CodexChat {
     private final Map<String,Message> replies = new HashMap<>();
     private final Map<String,JSONObject> tools = new HashMap<>();
     private final Map<Integer,String> requests = new HashMap<>();
-    private final File folder;
+    final File folder;
+    final ChatCompletions.Catalog skills = new ChatCompletions.Catalog();
+    final ChatCompletions.Catalog models = new ChatCompletions.Catalog();
+    private final Map<String,String> pickedSkills = new HashMap<>();
+    private final Set<String> modelCursors = new HashSet<>();
+    private String selectedModel, pendingSkillInput, provider = "", permission = "", sandbox = "";
+    private boolean reloadSkills;
     private final Consumer<JSONObject> send;
     private final Runnable changed;
     private int nextId;
@@ -55,16 +62,103 @@ final class CodexChat {
         send.accept(obj("id", id, "method", method, "params", params));
     }
     void connected() {
-        if (!closed) request("initialize", obj("clientInfo", obj("name", "work_everywhere", "version", "0.2.0")));
+        if (!closed) request("initialize", obj("clientInfo", obj("name", "work_everywhere", "version", "0.2.1")));
+    }
+    void loadSkills() {
+        if (closed || threadId == null || !skills.shouldLoad()) return;
+        skills.loading = true;
+        request("skills/list", obj("cwds", new JSONArray().put(folder.getAbsolutePath())));
+    }
+    void loadModels() {
+        if (closed || threadId == null || !models.shouldLoad()) return;
+        models.loading = true;
+        modelCursors.clear();
+        nextModels(null);
+    }
+    private void nextModels(String cursor) {
+        JSONObject params = obj("limit", 100);
+        try {
+            if (cursor != null) params.put("cursor", cursor);
+            if (!provider.isEmpty()) params.put("modelProvider", provider);
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+        request("model/list", params);
+    }
+    void pickSkill(ChatCompletions.Option skill) {
+        pickedSkills.put(skill.label, skill.value);
+    }
+    boolean pickModel(String value) {
+        if (closed || busy || threadId == null) return false;
+        for (ChatCompletions.Option option : models.options) {
+            if (!option.value.equals(value)) continue;
+            selectedModel = model = option.value;
+            notice("Model sesi ini: " + model);
+            changed.run();
+            return true;
+        }
+        return false;
+    }
+    private JSONArray turnInput(String text) {
+        JSONArray content = new JSONArray().put(obj("type", "text", "text", text));
+        Set<String> included = new HashSet<>();
+        Matcher mentions = ChatCompletions.MENTION.matcher(text);
+        while (mentions.find()) {
+            String label = "$" + mentions.group(1);
+            if (!included.add(label)) continue;
+            String path = pickedSkills.get(label);
+            ChatCompletions.Option match = null;
+            for (ChatCompletions.Option option : skills.options) {
+                if (!label.equals(option.label) || (path != null && !path.equals(option.value))) continue;
+                if (match != null) { match = null; break; }
+                match = option;
+            }
+            if (match != null) path = match.value;
+            else if (skills.loaded) path = null;
+            if (path != null) content.put(obj("type", "skill", "name", mentions.group(1), "path", path));
+        }
+        return content;
+    }
+    private void sendPrompt(String text) {
+        pendingSkillInput = null;
+        activity = "Codex sedang berpikir…";
+        JSONObject params = obj("threadId", threadId, "input", turnInput(text));
+        if (selectedModel != null) {
+            try { params.put("model", selectedModel); } catch (JSONException e) { throw new IllegalStateException(e); }
+        }
+        pickedSkills.clear();
+        request("turn/start", params);
     }
     boolean submit(String input) {
         if (closed || busy || threadId == null || input.trim().isEmpty()) return false;
-        busy = true;
-        draft = "";
-        activity = "Codex sedang berpikir…";
+        String command = input.trim().toLowerCase(Locale.ROOT);
         messages.add(new Message(true, input, true));
-        JSONArray content = new JSONArray().put(obj("type", "text", "text", input));
-        request("turn/start", obj("threadId", threadId, "input", content));
+        draft = "";
+        switch (command) {
+            case "/status":
+                notice("Model: " + model + "\n\nFolder: `" + folder.getAbsolutePath() + "`\n\nIzin: " + permission
+                    + (sandbox.isEmpty() ? "" : " · " + sandbox));
+                break;
+            case "/help":
+                StringBuilder help = new StringBuilder();
+                for (ChatCompletions.Option opt : ChatCompletions.COMMANDS)
+                    help.append("- `").append(opt.label).append("` ").append(opt.detail).append("\n");
+                notice(help.toString());
+                break;
+            case "/review":
+                busy = true; activity = "Meninjau perubahan…";
+                request("review/start", obj("threadId",threadId,"target",obj("type","uncommittedChanges"),"delivery","inline"));
+                break;
+            case "/compact":
+                busy = true; activity = "Meringkas konteks…";
+                request("thread/compact/start", obj("threadId", threadId));
+                break;
+            default:
+                busy = true;
+                if (!skills.loaded && skills.error.isEmpty() && ChatCompletions.MENTION.matcher(input).find()) {
+                    pendingSkillInput = input;
+                    activity = "Memuat skill…";
+                    loadSkills();
+                } else sendPrompt(input);
+        }
         changed.run();
         return true;
     }
@@ -84,6 +178,9 @@ final class CodexChat {
             if (p == null) p = new JSONObject();
             if (message.has("id")) {
                 serverRequest(method, message.get("id"), p);
+            } else if ("skills/changed".equals(method)) {
+                if (skills.loading) reloadSkills = true; else skills.reset();
+                changed.run();
             } else if (threadId != null && threadId.equals(p.optString("threadId"))) {
                 event(method, p);
             }
@@ -94,8 +191,16 @@ final class CodexChat {
         JSONObject error = message.optJSONObject("error");
         if (error != null) {
             String text = error.optString("message", "Permintaan Codex gagal.");
+            if (method.equals("skills/list") || method.equals("model/list")) {
+                ChatCompletions.Catalog catalog = method.equals("skills/list") ? skills : models;
+                catalog.loading = false;
+                catalog.error = text;
+                if (method.equals("skills/list") && pendingSkillInput != null) sendPrompt(pendingSkillInput);
+                changed.run();
+                return;
+            }
             if (method.equals("initialize") || method.equals("thread/start")) { disconnected(text); return; }
-            if (method.equals("turn/start")) finishTurn();
+            if (method.equals("turn/start") || method.equals("review/start") || method.equals("thread/compact/start")) finishTurn();
             interrupting = false;
             notice(text);
         } else {
@@ -108,13 +213,58 @@ final class CodexChat {
                 case "thread/start":
                     threadId = result.getJSONObject("thread").getString("id");
                     model = result.optString("model");
+                    provider = result.optString("modelProvider");
+                    permission = result.optString("approvalPolicy","on-request");
+                    JSONObject policy = result.optJSONObject("sandbox");
+                    if (policy != null) sandbox = policy.optString("type");
                     break;
+                case "skills/list":
+                    skills.reset();
+                    if (reloadSkills) { reloadSkills = false; loadSkills(); }
+                    else {
+                        readSkills(result.getJSONArray("data"));
+                        if (pendingSkillInput != null) sendPrompt(pendingSkillInput);
+                    }
+                    break;
+                case "model/list":
+                    JSONArray items = result.getJSONArray("data");
+                    for (int i=0; i<items.length(); i++) {
+                        JSONObject item = items.getJSONObject(i);
+                        if (!item.optBoolean("hidden")) models.options.add(new ChatCompletions.Option(
+                            item.optString("displayName", item.getString("model")), item.getString("model"), item.getString("model")));
+                    }
+                    String cursor = result.isNull("nextCursor") ? "" : result.optString("nextCursor");
+                    if (!cursor.isEmpty() && modelCursors.add(cursor)) nextModels(cursor);
+                    else { models.loaded = true; models.loading = false; }
+                    break;
+                case "review/start":
                 case "turn/start":
                     if (busy) turnId = result.getJSONObject("turn").getString("id");
                     break;
             }
         }
         changed.run();
+    }
+    private void readSkills(JSONArray entries) throws JSONException {
+        for (int i=0; i<entries.length(); i++) {
+            JSONObject entry = entries.getJSONObject(i);
+            File cwd = new File(entry.getString("cwd"));
+            if (!cwd.equals(folder.getAbsoluteFile())) {
+                try { if (!cwd.getCanonicalFile().equals(folder.getCanonicalFile())) continue; }
+                catch (java.io.IOException e) { continue; }
+            }
+            JSONArray list = entry.getJSONArray("skills");
+            for (int j=0; j<list.length(); j++) {
+                JSONObject skill = list.getJSONObject(j);
+                if (!skill.optBoolean("enabled") || skill.isNull("path")) continue;
+                JSONObject ui = skill.optJSONObject("interface");
+                String detail = ui == null || ui.isNull("shortDescription") ? "" : ui.optString("shortDescription");
+                if (detail.isEmpty()) detail = skill.isNull("shortDescription") ? skill.optString("description") : skill.optString("shortDescription");
+                skills.options.add(new ChatCompletions.Option("$" + skill.getString("name"), detail, skill.getString("path")));
+            }
+        }
+        skills.options.sort(Comparator.comparing(o -> o.label, String.CASE_INSENSITIVE_ORDER));
+        skills.loaded = true;
     }
     private void event(String method, JSONObject p) throws JSONException {
         switch (method) {
@@ -149,6 +299,12 @@ final class CodexChat {
                             tools.put(id, item);
                             activity = item.getString("type").equals("fileChange") ? "Menyunting file…" : "Menjalankan perintah…";
                         }
+                        break;
+                    case "exitedReviewMode":
+                        if (done && !item.optString("review").isEmpty()) notice(item.optString("review"));
+                        break;
+                    case "contextCompaction":
+                        if (done) notice("Konteks percakapan sudah diringkas.");
                         break;
                     default: return;
                 }
@@ -241,6 +397,7 @@ final class CodexChat {
     }
     private void notice(String text) { messages.add(new Message(false, text, true)); }
     private void finishTurn() {
+        pendingSkillInput = null;
         busy = false; interrupting = false; turnId = null; activity = "";
         for (Message m : replies.values()) m.complete = true;
         replies.clear(); approvals.clear(); tools.clear();
