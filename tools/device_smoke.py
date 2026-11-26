@@ -18,7 +18,13 @@ def shell(*args):
 
 def nodes():
     # MIUI writes the hierarchy to the controlling terminal, separately from stdout.
-    xml = shell("-tt", "uiautomator", "dump", "/dev/tty")
+    result = subprocess.run([adb, "shell", "-tt", "uiautomator", "dump", "/dev/tty"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode == 137:
+        # MIUI sometimes reclaims the short-lived accessibility process during a transition.
+        return []
+    result.check_returncode()
+    xml = result.stdout
     start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start == -1 or end == -1:
         return []
