@@ -13,6 +13,9 @@ import java.io.*;
 import java.util.*;
 
 public class ConsoleActivity extends Activity {
+    private static final int PICK_PHONE_FOLDER = 11;
+    private String pendingPhoneFolder;
+    private String pendingCloneRepo;
     TerminalView terminal;
     TextView heading;
     Button menu, browser, keyboard;
@@ -40,6 +43,10 @@ public class ConsoleActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) {
+            pendingPhoneFolder = state.getString("pendingPhoneFolder");
+            pendingCloneRepo = state.getString("pendingCloneRepo");
+        }
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar = new LinearLayout(this);
@@ -136,6 +143,21 @@ public class ConsoleActivity extends Activity {
     private void render() {
         boolean ready = service != null && service.ready;
         menu.setEnabled(ready);
+        if (ready && pendingPhoneFolder != null) {
+            File folder = new File(pendingPhoneFolder);
+            String repo = pendingCloneRepo;
+            pendingPhoneFolder = null;
+            pendingCloneRepo = null;
+            if (PhoneFolderActivity.isUsable(folder)) {
+                if (repo == null) service.signIn(folder);
+                else {
+                    if (service.login == null) service.loginStatus = null;
+                    select(service.open("clone", folder, repo));
+                }
+                return;
+            }
+            Toast.makeText(this, "Folder tidak lagi dapat diakses. Pilih kembali folder kerja.", Toast.LENGTH_LONG).show();
+        }
         if (service != null && service.sessionAfterLogin != 0) {
             int id = service.sessionAfterLogin;
             service.sessionAfterLogin = 0;
@@ -143,6 +165,11 @@ public class ConsoleActivity extends Activity {
             return;
         }
         TerminalSession s = current();
+        if (s == null && terminal.attachSession(null)) {
+            terminal.setContentDescription(null);
+            terminal.invalidate();
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(terminal.getWindowToken(), 0);
+        }
         keyboard.setVisibility(s != null && s.isRunning() ? View.VISIBLE : View.GONE);
         String mode = s == null ? "" : service.modes.get(selected);
         boolean waiting = service != null && service.authorizationPage != null;
@@ -178,18 +205,74 @@ public class ConsoleActivity extends Activity {
         }
     }
     private void showMenu() {
-        List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Login ChatGPT", "Login GitHub", "Periksa CLI"));
+        List<String> names = new ArrayList<>(Arrays.asList("Buka Codex", "Clone repo", "Login GitHub", "Periksa CLI"));
+        final File activeFolder = "agent".equals(service.modes.get(selected)) ? service.folders.get(selected) : null;
+        if (activeFolder != null) names.add(1, "Sesi baru di folder ini");
         List<Integer> ids = new ArrayList<>(service.sessions.keySet());
+        if (!ids.isEmpty()) names.add("Hapus sesi");
+        if (service.login != null) names.add("Batalkan login");
+        int firstSession = names.size();
         for (int id : ids) names.add(service.label(id));
-        if (service.login != null) names.add("Batalkan login ChatGPT");
         new AlertDialog.Builder(this).setTitle("Sesi terminal").setItems(names.toArray(new String[0]), (dialog, which) -> {
-            if (which == 0) chooseDirectory(service.runtime.projects);
-            else if (which <= 3) start(new String[]{"", "chatgpt", "github", "diagnostics"}[which], service.runtime.projects);
-            else if (which < 4 + ids.size()) {
+            if (which >= firstSession) {
                 if (service.login == null) service.loginStatus = null;
-                select(ids.get(which - 4));
-            } else service.cancelLogin("Login dibatalkan.");
+                select(ids.get(which - firstSession));
+                return;
+            }
+            switch (names.get(which)) {
+                case "Buka Codex": chooseWorkspace(); break;
+                case "Sesi baru di folder ini": service.signIn(activeFolder); break;
+                case "Clone repo": pickPhoneFolder(true); break;
+                case "Login GitHub": start("github", service.runtime.projects); break;
+                case "Periksa CLI": start("diagnostics", service.runtime.projects); break;
+                case "Hapus sesi": chooseSessionToRemove(ids); break;
+                case "Batalkan login": service.cancelLogin("Login dibatalkan."); break;
+            }
         }).show();
+    }
+    private void chooseSessionToRemove(List<Integer> ids) {
+        String[] labels = new String[ids.size()];
+        for (int i = 0; i < ids.size(); i++) labels[i] = service.label(ids.get(i));
+        new AlertDialog.Builder(this).setTitle("Pilih sesi yang ingin dihapus").setItems(labels, (dialog, index) -> {
+            int id = ids.get(index);
+            new AlertDialog.Builder(this).setTitle("Hapus sesi " + labels[index] + "?")
+                .setMessage("Terminal dan tampilan percakapan sesi ini akan ditutup. Pekerjaan yang masih berjalan dapat terputus. File repo tetap tersimpan.")
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Hapus sesi", (confirm, button) -> {
+                    service.removeSession(id);
+                    if (selected == id) {
+                        if (service.sessions.isEmpty()) {
+                            selected = 0;
+                            getPreferences(0).edit().putInt("selected", 0).apply();
+                            render();
+                        } else select(Collections.max(service.sessions.keySet()));
+                    }
+                }).show();
+        }).show();
+    }
+    private void pickPhoneFolder(boolean clone) {
+        Intent picker = new Intent(this, PhoneFolderActivity.class).putExtra(PhoneFolderActivity.CLONE, clone);
+        startActivityForResult(picker, PICK_PHONE_FOLDER);
+    }
+    private void chooseWorkspace() {
+        new AlertDialog.Builder(this).setTitle("Buka Codex di folder")
+            .setItems(new String[]{"Folder HP", "Folder aplikasi (~/projects)"}, (dialog, index) -> {
+                if (index == 0) pickPhoneFolder(false);
+                else chooseDirectory(service.runtime.projects);
+            }).show();
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_PHONE_FOLDER && result == RESULT_OK && data != null) {
+            pendingPhoneFolder = data.getStringExtra(PhoneFolderActivity.FOLDER);
+            pendingCloneRepo = data.getStringExtra(PhoneFolderActivity.REPO);
+            render();
+        }
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("pendingPhoneFolder", pendingPhoneFolder);
+        state.putString("pendingCloneRepo", pendingCloneRepo);
     }
     private void chooseDirectory(File base) {
         File[] folders = base.listFiles(f -> f.isDirectory() && !f.getName().startsWith(".")
@@ -204,8 +287,8 @@ public class ConsoleActivity extends Activity {
         }).show();
     }
     private void start(String mode, File dir) {
-        if ("agent".equals(mode) || "chatgpt".equals(mode)) {
-            service.signIn("agent".equals(mode) ? dir : null);
+        if ("agent".equals(mode)) {
+            service.signIn(dir);
         } else {
             if (service.login == null) service.loginStatus = null;
             select(service.open(mode, dir));

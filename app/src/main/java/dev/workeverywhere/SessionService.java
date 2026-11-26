@@ -29,8 +29,8 @@ public class SessionService extends Service {
     boolean openAuthorizationPage;
     String loginStatus;
     int sessionAfterLogin;
-    private File pendingAgentFolder;
-    private final Runnable loginExpired = () -> cancelLogin("Login kedaluwarsa. Pilih Login ChatGPT untuk mencoba lagi.");
+    private final List<File> pendingAgentFolders = new ArrayList<>();
+    private final Runnable loginExpired = () -> cancelLogin("Login kedaluwarsa. Pilih Buka Codex untuk mencoba lagi.");
 
     public class LocalBinder extends Binder {
         SessionService service() { return SessionService.this; }
@@ -89,12 +89,16 @@ public class SessionService extends Service {
     }
 
     int open(String mode, File folder) {
+        return open(mode, folder, "");
+    }
+
+    int open(String mode, File folder, String repository) {
         int id = getSharedPreferences("ui", 0).getInt("next", 2);
         getSharedPreferences("ui", 0).edit().putInt("next", id + 1).apply();
         List<String> environment = new ArrayList<>(Arrays.asList(runtime.environment()));
         environment.add("WORK_EVENT_FILE=" + new File(getFilesDir(), EVENTS + "/" + id));
         String bash = new File(runtime.prefix, "bin/bash").getPath();
-        String[] args = {"bash", new File(runtime.prefix, "bin/session.sh").getPath(), mode};
+        String[] args = {"bash", new File(runtime.prefix, "bin/session.sh").getPath(), mode, folder.getAbsolutePath(), repository};
         TerminalSession session = new TerminalSession(bash, folder.getPath(), args, environment.toArray(new String[0]), 4000, new Callbacks(id));
         sessions.put(id, session);
         folders.put(id, folder);
@@ -102,6 +106,24 @@ public class SessionService extends Service {
         session.updateSize(80, 24, 8, 16);
         updateForeground();
         return id;
+    }
+
+    void removeSession(int id) {
+        TerminalSession session = sessions.remove(id);
+        if (session == null) return;
+        folders.remove(id);
+        modes.remove(id);
+        working.remove(id);
+        if (sessionAfterLogin == id) sessionAfterLogin = 0;
+        int pid = session.getPid();
+        if (pid > 1) {
+            // Each PTY has its own process group, including Git children started by the shell.
+            try { android.system.Os.kill(-pid, android.system.OsConstants.SIGKILL); }
+            catch (android.system.ErrnoException e) { session.finishIfRunning(); }
+        }
+        getSystemService(NotificationManager.class).cancel(id);
+        updateForeground();
+        changed();
     }
 
     String label(int id) {
@@ -112,13 +134,12 @@ public class SessionService extends Service {
     private void changed() { if (listener != null) listener.run(); }
 
     void signIn(File agentFolder) {
+        pendingAgentFolders.add(agentFolder);
         if (login != null) {
-            if (pendingAgentFolder == null) pendingAgentFolder = agentFolder;
             openAuthorizationPage = authorizationPage != null;
             changed();
             return;
         }
-        pendingAgentFolder = agentFolder;
         loginStatus = "Memeriksa akun ChatGPT…";
         CodexBrowserLogin attempt = login = new CodexBrowserLogin();
         changed();
@@ -142,15 +163,15 @@ public class SessionService extends Service {
                 }));
                 main.post(() -> {
                     if (login != attempt) return;
-                    File folder = pendingAgentFolder;
+                    List<File> requested = new ArrayList<>(pendingAgentFolders);
                     resetLogin();
-                    loginStatus = folder == null ? "Sudah masuk ke ChatGPT. Pilih Buka Codex." : null;
-                    if (folder != null) sessionAfterLogin = open("agent", folder);
+                    loginStatus = null;
+                    for (File folder : requested) sessionAfterLogin = open("agent", folder);
                     changed();
                 });
             } catch (Exception failure) {
                 main.post(() -> {
-                    if (login == attempt) cancelLogin("Login belum berhasil. Pilih Login ChatGPT untuk mencoba lagi.");
+                    if (login == attempt) cancelLogin("Login belum berhasil. Pilih Buka Codex untuk mencoba lagi.");
                 });
             }
         }, "codex-browser-login").start();
@@ -161,7 +182,7 @@ public class SessionService extends Service {
         login = null;
         authorizationPage = null;
         openAuthorizationPage = false;
-        pendingAgentFolder = null;
+        pendingAgentFolders.clear();
     }
 
     void cancelLogin(String status) {
@@ -206,12 +227,14 @@ public class SessionService extends Service {
         public void onTextChanged(TerminalSession s) { changed(); }
         public void onTitleChanged(TerminalSession s) { changed(); }
         public void onSessionFinished(TerminalSession s) {
+            if (!sessions.containsKey(id)) return;
             working.remove(id);
             report(id, s.getExitStatus() == 0 ? "Sesi selesai" : "Sesi gagal (" + s.getExitStatus() + ")");
             changed();
             updateForeground();
         }
         public void onBell(TerminalSession s) {
+            if (!sessions.containsKey(id)) return;
             working.remove(id);
             updateForeground();
             report(id, "Periksa sesi Codex");

@@ -6,10 +6,14 @@ APK Android pribadi untuk menjalankan Codex CLI, Git, dan GitHub CLI langsung pa
 
 1. Pasang APK bertanda tangan dan buka Work Everywhere. Tunggu hingga tombol **Sesi** aktif.
 2. Pilih **Sesi → Periksa CLI**. Terminal harus menampilkan versi Bash, Git, GitHub CLI, Codex, dan ripgrep.
-3. Gunakan **Login GitHub** dan **Login ChatGPT**. Untuk ChatGPT, aplikasi membuka halaman OAuth di browser HP. Selesaikan login dan kembali ke Work Everywhere. Jika browser tertutup, ketuk **Buka login** untuk melanjutkan permintaan yang sama.
-4. Pilih **Buka Codex**, lalu pilih folder kerja. Saat pertama kali masuk, folder proyek masih kosong. Minta Codex mengkloning repo privat. Pada sesi berikutnya, pilih folder repo itu untuk melihat konteks branch. Menu **Sesi** juga menampilkan terminal yang sudah dibuka.
-5. Ketuk prompt terminal atau tombol **Ketik** untuk membuka keyboard HP. Masukkan perintah dan ketuk **↵** untuk mengirimnya.
-6. Izinkan notifikasi agar hasil tugas dapat membuka sesi asal. Riwayat terminal aktif berada di layanan aplikasi. Android yang mematikan proses akan menghentikan PTY tersebut.
+3. Untuk repo privat, pilih **Sesi → Login GitHub** dan selesaikan otorisasi di browser HP.
+4. Pilih **Sesi → Clone repo**, masukkan `pemilik/repo` atau URL HTTPS repo GitHub, lalu pilih folder tujuan, misalnya **Penyimpanan internal → Documents**. Ketuk **Clone repo di folder ini**. Repo akan terlihat di File Manager sebagai `Documents/nama-repo`. Saat pertama memakai penyimpanan bersama, izinkan akses file di pengaturan Android dan kembali ke aplikasi.
+5. Pilih **Sesi → Buka Codex → Folder HP**, buka folder repo, lalu ketuk **Gunakan folder ini**. Codex bekerja langsung pada file di sana. Jika akun Codex belum masuk, selesaikan login yang dibuka di browser. Pilih **Folder aplikasi** untuk membuka proyek privat di `~/projects`.
+6. Ketuk **Ketik** untuk membuka keyboard HP. Untuk repo yang sudah ada, minta Codex melakukan pull. Perubahan lokal dapat dilihat di File Manager. Minta commit dan push saat ingin memperbarui branch di GitHub.
+7. Pilih **Sesi → Sesi baru di folder ini** untuk membuka percakapan Codex lain pada folder yang sama. Untuk menutup salah satu terminal, pilih **Hapus sesi**, pilih nomor sesi, lalu konfirmasi. Sesi yang dipilih berhenti dan file kerja tetap tersimpan.
+8. Izinkan notifikasi agar hasil tugas dapat membuka sesi asal. Riwayat terminal aktif berada di layanan aplikasi. Android yang mematikan proses akan menghentikan PTY tersebut.
+
+Pemilih folder menampilkan penyimpanan lokal yang terpasang dan dapat ditulis. Android melindungi folder privat aplikasi lain. Untuk proyek yang membutuhkan symlink atau berkas executable, gunakan folder aplikasi karena penyimpanan bersama Android membatasi fitur filesystem tersebut.
 
 Paket native menggunakan awalan direktori Termux bawaan dan ID Android `com.termux`. APK memakai kunci privat sendiri. Periksa konflik dengan instalasi Termux lain sebelum memasang.
 

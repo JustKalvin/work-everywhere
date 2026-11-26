@@ -19,7 +19,19 @@ case "$1" in
         codex --version
         rg --version | head -1
         ;;
+    clone)
+        cd -- "$2"
+        target=${3#*/}
+        if [[ -e "$target" || -L "$target" ]]; then
+            printf 'Tujuan sudah ada: %s/%s\n' "$PWD" "$target" >&2
+            exit 1
+        fi
+        git clone -- "https://github.com/$3.git" "$target"
+        printf '\nRepo tersimpan di %s/%s\nPilih Sesi → Buka Codex → Folder HP untuk membukanya.\n' "$PWD" "$target"
+        ;;
     agent)
+        # The PTY can still launch Bash after a failed chdir (for example, if an SD card was removed).
+        cd -- "$2"
         exec codex --no-daemon -a on-request \
             -c "notify=[\"$PREFIX/bin/work-notify\"]" \
             -c 'tui.notifications=["approval-requested"]' \
