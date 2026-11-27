@@ -36,7 +36,10 @@ public class SessionService extends Service {
     boolean openAuthorizationPage;
     String loginStatus;
     int sessionAfterLogin;
-    private final List<File> pendingAgentFolders = new ArrayList<>();
+    private final List<Runnable> afterSignIn = new ArrayList<>();
+    final Map<AgentSection,SessionTransfer.Imported> imports = new EnumMap<>(AgentSection.class);
+    final Map<AgentSection,String> importStatus = new EnumMap<>(AgentSection.class);
+    final Set<AgentSection> importing = EnumSet.noneOf(AgentSection.class);
     private final Runnable loginExpired = () -> cancelLogin("Login kedaluwarsa. Pilih Buka Codex untuk mencoba lagi.");
 
     public class LocalBinder extends Binder {
@@ -210,8 +213,32 @@ public class SessionService extends Service {
 
     private void changed() { if (listener != null) listener.run(); }
 
-    void signIn(File agentFolder) {
-        pendingAgentFolders.add(agentFolder);
+    void importSession(AgentSection owner,android.net.Uri uri) {
+        if (!importing.add(owner)) return;
+        importStatus.put(owner,"Memulihkan percakapan dan folder kerja…");
+        changed();
+        new Thread(() -> {
+            try(InputStream source=getContentResolver().openInputStream(uri)) {
+                if(source==null) throw new IOException("Paket tidak dapat dibaca.");
+                SessionTransfer transfer=new SessionTransfer(runtime.home,new File(runtime.prefix,"bin/git").getPath(),runtime.environment());
+                SessionTransfer.Imported result=transfer.restore(source,owner);
+                main.post(() -> {
+                    importing.remove(owner); importStatus.remove(owner);
+                    imports.put(owner,result); changed();
+                });
+            } catch(Exception failure) {
+                main.post(() -> {
+                    importing.remove(owner);
+                    importStatus.put(owner,"Impor gagal. "+failure.getMessage());
+                    changed();
+                });
+            }
+        },"session-import").start();
+    }
+
+    void signIn(File agentFolder) { signIn(agentFolder,""); }
+    void signIn(File agentFolder,String resumeId) {
+        afterSignIn.add(() -> sessionAfterLogin=open("agent",agentFolder,resumeId,AgentSection.CODEX));
         if (login != null) {
             openAuthorizationPage = authorizationPage != null;
             changed();
@@ -233,10 +260,10 @@ public class SessionService extends Service {
                 }));
                 main.post(() -> {
                     if (login != attempt) return;
-                    List<File> requested = new ArrayList<>(pendingAgentFolders);
+                    List<Runnable> requested = new ArrayList<>(afterSignIn);
                     resetLogin();
                     loginStatus = null;
-                    for (File folder : requested) sessionAfterLogin = open("agent", folder, "", AgentSection.CODEX);
+                    for (Runnable launch : requested) launch.run();
                     changed();
                 });
             } catch (Exception failure) {
@@ -252,7 +279,7 @@ public class SessionService extends Service {
         login = null;
         authorizationPage = null;
         openAuthorizationPage = false;
-        pendingAgentFolders.clear();
+        afterSignIn.clear();
     }
 
     void cancelLogin(String status) {

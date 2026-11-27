@@ -36,13 +36,17 @@ case "$1" in
     agent)
         # The PTY can still launch Bash after a failed chdir (for example, if an SD card was removed).
         cd -- "$2"
+        resume=()
+        if [[ -n "${3:-}" ]]; then resume=(resume "$3"); fi
         exec codex --no-daemon -a on-request \
             -c "notify=[\"$PREFIX/bin/work-notify\"]" \
             -c 'tui.notifications=["approval-requested"]' \
-            -c 'tui.notification_method="bel"'
+            -c 'tui.notification_method="bel"' "${resume[@]}"
         ;;
     claude)
         cd -- "$2"
-        exec bash "$PREFIX/bin/claude" --settings "$WORK_CLAUDE_RUNTIME/claude-settings.json"
+        resume=()
+        if [[ -n "${3:-}" ]]; then resume=(--resume "$3"); fi
+        exec bash "$PREFIX/bin/claude" --settings "$WORK_CLAUDE_RUNTIME/claude-settings.json" "${resume[@]}"
         ;;
 esac

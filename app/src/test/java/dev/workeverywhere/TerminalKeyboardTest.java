@@ -26,6 +26,31 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, manifest = Config.NONE)
 public class TerminalKeyboardTest {
+    @Test @Config(qualifiers="sw800dp-w800dp-h1280dp-port") public void tabletPortraitOpensTheAgentTransferActions() {
+        checkTabletWorkspace();
+    }
+    @Test @Config(qualifiers="sw800dp-w1280dp-h800dp-land") public void tabletLandscapeOpensTheAgentTransferActions() {
+        checkTabletWorkspace();
+    }
+    private void checkTabletWorkspace() {
+        Application app=RuntimeEnvironment.getApplication();
+        Shadows.shadowOf(app).declareComponentUnbindable(new ComponentName(app,SessionService.class));
+        try(ActivityController<ConsoleActivity> controller=Robolectric.buildActivity(ConsoleActivity.class).setup()) {
+            ConsoleActivity activity=controller.get();
+            SessionService service=Robolectric.buildService(SessionService.class).get();
+            service.ready=true; activity.service=service;
+            for(AgentSection agent:AgentSection.values()) {
+                activity.picker.getChildAt(agent.ordinal()).performClick();
+                assertTrue(activity.importSession.isShown());
+                assertTrue(activity.workspace.getLayoutParams().width>0);
+                activity.importSession.performClick();
+                assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT,
+                    Shadows.shadowOf(activity).getNextStartedActivityForResult().intent.getAction());
+                activity.onBackPressed();
+            }
+        }
+        terminalAcceptsFocusInTouchModeAndProvidesAKeyboardConnection();
+    }
     @Test public void terminalAcceptsFocusInTouchModeAndProvidesAKeyboardConnection() {
         Application app = RuntimeEnvironment.getApplication();
         Shadows.shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));

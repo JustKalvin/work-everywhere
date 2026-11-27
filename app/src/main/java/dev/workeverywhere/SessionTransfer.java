@@ -1,0 +1,210 @@
+package dev.workeverywhere;
+
+import org.json.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.*;
+import java.util.*;
+import java.util.zip.*;
+
+/** Restores only into a new private worktree. Replaying the same package preserves phone edits. */
+final class SessionTransfer {
+    static final class Imported {
+        final File folder,transcript;
+        final String id;
+        Imported(File folder,File transcript,String id) { this.folder=folder; this.transcript=transcript; this.id=id; }
+    }
+    private final File home;
+    private final String executable;
+    private final String[] environment;
+    private static final Set<String> ENTRIES=new HashSet<>(Arrays.asList("manifest.json","history.bundle","staged.patch","working.patch","thread.jsonl"));
+    SessionTransfer(File home,String executable,String[] environment) {
+        this.home=home; this.executable=executable; this.environment=environment;
+    }
+    private static File child(File base,String name) throws IOException {
+        if(name.isEmpty() || name.contains("\\") || name.contains(":") || name.indexOf(0)>=0) throw new IOException("Path transfer tidak valid.");
+        for(String part:name.split("/",-1))
+            if(part.isEmpty() || part.equals(".") || part.equals("..") || part.equalsIgnoreCase(".git"))
+                throw new IOException("Path transfer tidak valid.");
+        File file=new File(base,name);
+        if(!file.getCanonicalFile().equals(file.getAbsoluteFile())) throw new IOException("Path transfer melewati tautan.");
+        return file;
+    }
+    private static void mkdir(File dir) throws IOException { Files.createDirectories(dir.toPath()); }
+    private static String unpack(InputStream source,File stage) throws IOException {
+        MessageDigest digest;
+        try { digest=MessageDigest.getInstance("SHA-256"); } catch(NoSuchAlgorithmException e) { throw new AssertionError(e); }
+        try(DigestInputStream hashed=new DigestInputStream(new BufferedInputStream(source),digest);
+            ZipInputStream zip=new ZipInputStream(hashed)) {
+            byte[] buf=new byte[65536];
+            long total=0, available=Math.min(8L<<30,Math.max(0,stage.getUsableSpace()-(16L<<20)));
+            int count=0;
+            for(ZipEntry entry;(entry=zip.getNextEntry())!=null;) {
+                String name=entry.getName();
+                if(++count>150000 || entry.isDirectory() || !(ENTRIES.contains(name)||name.startsWith("untracked/")))
+                    throw new IOException("Isi paket transfer tidak dikenali.");
+                File dest=child(stage,name);
+                mkdir(dest.getParentFile());
+                try(OutputStream out=Files.newOutputStream(dest.toPath(),StandardOpenOption.CREATE_NEW)) {
+                    long size=0;
+                    for(int n;(n=zip.read(buf))!=-1;) {
+                        total+=n; size+=n;
+                        if(total>available || (name.equals("manifest.json") && size>(1<<20))) throw new IOException("Ukuran paket melebihi batas atau ruang kosong.");
+                        out.write(buf,0,n);
+                    }
+                }
+            }
+            while(hashed.read(buf)!=-1) { /* Include the ZIP directory in the identity. */ }
+        }
+        StringBuilder hash=new StringBuilder();
+        for(byte b:digest.digest()) hash.append(String.format(Locale.ROOT,"%02x",b));
+        return hash.toString();
+    }
+    Imported restore(InputStream source,AgentSection owner) throws Exception {
+        File privateHome=home.getCanonicalFile();
+        mkdir(privateHome);
+        File stage=Files.createTempDirectory(privateHome.toPath(),".import-").toFile();
+        try {
+            String hash=unpack(source,stage);
+            JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
+            if(meta.getInt("version")!=1 || !meta.getString("agent").equals(owner==AgentSection.CLAUDE ? "claude" : "codex"))
+                throw new IOException("Pilih paket untuk "+owner.title+".");
+            String id=meta.getString("session");
+            if(!UUID.fromString(id).toString().equals(id)) throw new IOException("ID sesi tidak valid.");
+            String project=meta.getString("project").replaceAll("[^a-zA-Z0-9_-]","-");
+            if(project.length()>48) project=project.substring(0,48);
+            File projects=child(privateHome,"projects"); mkdir(projects);
+            File dest=child(projects,project+"-"+id.substring(0,8));
+            String relative=meta.optString("cwd",".");
+            File cwd=relative.equals(".") ? dest : child(dest,relative);
+            File log=new File(stage,"thread.jsonl"), prepared=new File(stage,"prepared.jsonl");
+            String date=rewriteLog(log,prepared,cwd,id,owner);
+            String logPath=owner==AgentSection.CLAUDE ? ".claude/projects/"+cwd.getPath().replaceAll("[^a-zA-Z0-9]","-")+"/"+id+".jsonl" :
+                ".codex/sessions/"+date.replace('-','/')+"/rollout-"+date+"T00-00-00-"+id+".jsonl";
+            File transcript=child(privateHome,logPath);
+            synchronized(SessionTransfer.class) {
+                File marker=new File(dest,".git/work-everywhere-transfer");
+                if(dest.exists()) {
+                    if(!marker.isFile() || !hash.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8)))
+                        throw new IOException("Folder tujuan sudah dipakai oleh transfer lain.");
+                } else {
+                    if(existingLog(privateHome,owner,id)) throw new IOException("Sesi ini sudah ada di perangkat.");
+                    File repo=new File(stage,"repo"); mkdir(repo);
+                    restoreRepo(meta,stage,repo);
+                    if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("Folder asal sesi tidak ada dalam repo hasil transfer.");
+                    Files.write(new File(repo,".git/work-everywhere-transfer").toPath(),hash.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
+                    Files.move(repo.toPath(),dest.toPath());
+                }
+                if(!transcript.exists()) {
+                    mkdir(transcript.getParentFile());
+                    Files.createLink(transcript.toPath(),prepared.toPath());
+                }
+            }
+            return new Imported(cwd,transcript,id);
+        } finally {
+            // Only the unique scratch directory created by this operation, without following links.
+            Files.walkFileTree(stage.toPath(),new SimpleFileVisitor<Path>() {
+                @Override public FileVisitResult visitFile(Path p,BasicFileAttributes a) throws IOException {
+                    Files.delete(p); return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult postVisitDirectory(Path p,IOException e) throws IOException {
+                    if(e!=null) throw e;
+                    Files.delete(p); return FileVisitResult.CONTINUE;
+                }
+            });
+        }
+    }
+    private static boolean existingLog(File home,AgentSection agent,String id) throws IOException {
+        File root=child(home,agent==AgentSection.CLAUDE ? ".claude/projects" : ".codex/sessions");
+        if(!root.isDirectory()) return false;
+        try(java.util.stream.Stream<Path> paths=Files.walk(root.toPath())) {
+            return paths.anyMatch(p -> p.getFileName().toString().endsWith(id+".jsonl"));
+        }
+    }
+    private static String rewriteLog(File source,File dest,File cwd,String id,AgentSection owner) throws Exception {
+        boolean found=false;
+        String date=null;
+        try(InputStream in=new BufferedInputStream(new FileInputStream(source));
+            BufferedWriter out=Files.newBufferedWriter(dest.toPath(),StandardCharsets.UTF_8)) {
+            ByteArrayOutputStream line=new ByteArrayOutputStream();
+            for(int b;;) {
+                b=in.read();
+                if(b!=-1 && b!='\n') {
+                    if(line.size()>=16*1024*1024) throw new IOException("Baris riwayat terlalu besar.");
+                    line.write(b); continue;
+                }
+                if(line.size()>0) {
+                    JSONObject row=new JSONObject(line.toString("UTF-8"));
+                    if(owner==AgentSection.CODEX) {
+                        JSONObject payload=row.optJSONObject("payload");
+                        if("session_meta".equals(row.optString("type"))) {
+                            if(payload==null || !id.equals(payload.optString("id"))) throw new IOException("ID riwayat Codex tidak cocok.");
+                            String timestamp=payload.optString("timestamp",row.optString("timestamp"));
+                            if(timestamp.length()<10 || !timestamp.substring(0,10).matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new IOException("Tanggal riwayat Codex tidak valid.");
+                            date=timestamp.substring(0,10); found=true; payload.put("cwd",cwd.getPath());
+                            if(payload.has("runtime_workspace_roots")) payload.put("runtime_workspace_roots",new JSONArray().put(cwd.getPath()));
+                        } else if("turn_context".equals(row.optString("type")) && payload!=null) payload.put("cwd",cwd.getPath());
+                    } else if(row.has("sessionId")) {
+                        if(id.equals(row.optString("sessionId"))) { found=true; if(row.has("cwd")) row.put("cwd",cwd.getPath()); }
+                    }
+                    out.write(row.toString()); out.newLine(); line.reset();
+                }
+                if(b==-1) break;
+            }
+        }
+        if(!found) throw new IOException("Riwayat tidak memuat sesi yang dipilih.");
+        return date;
+    }
+    private void restoreRepo(JSONObject meta,File stage,File repo) throws Exception {
+        GitWorktree git=new GitWorktree(repo,executable,environment);
+        String branch=meta.getString("branch"), head=meta.getString("head");
+        git.command("init","--quiet");
+        if(!branch.isEmpty()) {
+            git.command("check-ref-format","--branch",branch);
+            git.command("symbolic-ref","HEAD","refs/heads/"+branch);
+        }
+        File bundle=new File(stage,"history.bundle");
+        if(!head.isEmpty()) {
+            if(!head.matches("[a-f0-9]{40}")) throw new IOException("Commit asal tidak valid.");
+            git.command("-c","fetch.fsckObjects=true","fetch","--no-tags","--",bundle.getPath(),"HEAD");
+            if(!head.equals(git.command("rev-parse","FETCH_HEAD").output.trim())) throw new IOException("HEAD berbeda dari manifest.");
+            if(branch.isEmpty()) git.command("update-ref","--no-deref","HEAD",head);
+            git.command("reset","--hard",head);
+        }
+        File staged=new File(stage,"staged.patch"), working=new File(stage,"working.patch");
+        if(!staged.isFile() || !working.isFile()) throw new IOException("Patch transfer tidak lengkap.");
+        if(staged.length()>0) git.command("apply","--index","--binary","--whitespace=nowarn","--",staged.getPath());
+        if(working.length()>0) git.command("apply","--binary","--whitespace=nowarn","--",working.getPath());
+        File extras=new File(stage,"untracked");
+        if(extras.isDirectory()) Files.walkFileTree(extras.toPath(),new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path p,BasicFileAttributes attrs) throws IOException {
+                File target=child(repo,extras.toPath().relativize(p).toString().replace(File.separatorChar,'/'));
+                mkdir(target.getParentFile()); Files.copy(p,target.toPath());
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        JSONArray executables=meta.optJSONArray("executables");
+        if(executables!=null) for(int i=0;i<executables.length();i++) {
+            String name=executables.getString(i);
+            if(!child(extras,name).isFile() || !child(repo,name).setExecutable(true,true))
+                throw new IOException("Mode executable tidak dapat dipulihkan.");
+        }
+        String origin=meta.optString("origin"), upstream=meta.optString("upstream"), sha=meta.optString("upstream_sha");
+        if(!origin.isEmpty()) {
+            if(!origin.matches("https://github\\.com/[\\w.-]+/[\\w.-]+\\.git")) throw new IOException("Remote GitHub tidak valid.");
+            git.command("remote","add","origin",origin);
+            if(!upstream.isEmpty() && !branch.isEmpty()) {
+                if(!upstream.startsWith("refs/remotes/origin/")) throw new IOException("Upstream tidak valid.");
+                git.command("check-ref-format",upstream);
+                if(!sha.isEmpty()) {
+                    git.command("fetch","--no-tags","--",bundle.getPath(),upstream+":"+upstream);
+                    if(!sha.equals(git.command("rev-parse","--verify",upstream).output.trim())) throw new IOException("Commit upstream berbeda.");
+                }
+                git.command("config","branch."+branch+".remote","origin");
+                git.command("config","branch."+branch+".merge","refs/heads/"+upstream.substring("refs/remotes/origin/".length()));
+            }
+        }
+    }
+}

@@ -11,8 +11,10 @@ android {
         applicationId 'com.termux'
         minSdk 26
         targetSdk 28
-        versionCode 11
-        versionName '0.5.0'
+        versionCode 12
+        versionName '0.6.0'
+        testApplicationId 'dev.workeverywhere.acceptance'
+        testInstrumentationRunner 'dev.workeverywhere.DeviceAcceptance'
     }
     sourceSets.main {
         java.srcDir new File(upstream, 'terminal-emulator/src/main/java')
@@ -23,6 +25,10 @@ android {
     }
     androidResources.noCompress += ['zip']
     testOptions.unitTests.includeAndroidResources = true
+    if (providers.gradleProperty('transferFixtures').present) {
+        sourceSets.androidTest.assets.srcDir(rootProject.file(providers.gradleProperty('transferFixtures').get()))
+    }
+    testBuildType 'release'
     packaging.jniLibs.useLegacyPackaging = true
     // Private sideload only. These ARM64 CLI programs execute from app-private storage.
     lint.disable += 'ExpiredTargetSdkVersion'

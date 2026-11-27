@@ -19,6 +19,7 @@
         </activity>
         <activity android:name="dev.workeverywhere.PhoneFolderActivity" android:exported="false"/>
         <activity android:name="dev.workeverywhere.AgentFolderActivity" android:exported="false"/>
+        <activity android:name="dev.workeverywhere.GitActivity" android:exported="false"/>
         <service android:name="dev.workeverywhere.SessionService" android:exported="false"/>
     </application>
 </manifest>

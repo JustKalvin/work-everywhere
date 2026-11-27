@@ -19,6 +19,8 @@ import java.util.*;
 public class ConsoleActivity extends Activity {
     private static final int PICK_PHONE_FOLDER = 11;
     private static final int PICK_CLAUDE_FOLDER = 12;
+    private static final int IMPORT_SESSION = 13;
+    private Uri pendingTransfer;
     private String pendingPhoneFolder;
     private String pendingCloneRepo;
     private String pendingAgentMode = "agent";
@@ -28,7 +30,7 @@ public class ConsoleActivity extends Activity {
     LinearLayout picker, workspace;
     TextView heading, subtitle, homeStatus, homeTitle;
     HorizontalScrollView keys;
-    Button menu, browser, keyboard, openFolder, cloneRepo, dataFolder;
+    Button menu, browser, keyboard, openFolder, cloneRepo, dataFolder, importSession;
     ChatStyle style;
     SessionService service;
     int selected;
@@ -58,19 +60,23 @@ public class ConsoleActivity extends Activity {
             pendingPhoneFolder = state.getString("pendingPhoneFolder");
             pendingCloneRepo = state.getString("pendingCloneRepo");
             pendingAgentMode = state.getString("pendingAgentMode", "agent");
+            pendingTransfer = state.getParcelable("pendingTransfer");
             section = AgentSection.fromMode(state.getString("section"));
             selected = state.getInt("selected");
         }
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         style = new ChatStyle(this);
+        android.content.res.Configuration config=getResources().getConfiguration();
+        boolean compactHeight=config.screenHeightDp<480;
+        int formWidth=config.screenWidthDp>=600 ? style.dp(520) : ViewGroup.LayoutParams.MATCH_PARENT;
         screen.setBackgroundColor(style.bg);
         getWindow().setStatusBarColor(style.bg);
         getWindow().setNavigationBarColor(style.bg);
         if (!style.dark) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(style.dp(12),style.dp(7),style.dp(12),style.dp(7));
+        bar.setPadding(style.dp(12),style.dp(compactHeight ? 0 : 7),style.dp(12),style.dp(compactHeight ? 0 : 7));
         menu = style.button("Sesi", false, v -> showMenu());
         android.graphics.drawable.Drawable panel = getDrawable(com.termux.view.R.drawable.ic_sessions).mutate();
         panel.setTint(style.ink);
@@ -113,7 +119,7 @@ public class ConsoleActivity extends Activity {
         homeTitle.setPadding(0,style.dp(12),0,style.dp(24));
         landing.addView(homeTitle);
         picker = new LinearLayout(this);
-        landing.addView(picker, new LinearLayout.LayoutParams(-1,-2));
+        landing.addView(picker, new LinearLayout.LayoutParams(formWidth,-2));
         for (AgentSection agent : AgentSection.values()) {
             Button card = style.button(agent.title,true,v -> enterSection(agent));
             card.setBackground(style.touch(agent.color(style),22,0));
@@ -125,11 +131,15 @@ public class ConsoleActivity extends Activity {
         }
         workspace = new LinearLayout(this);
         workspace.setOrientation(LinearLayout.VERTICAL);
-        landing.addView(workspace,new LinearLayout.LayoutParams(-1,-2));
+        landing.addView(workspace,new LinearLayout.LayoutParams(formWidth,-2));
         openFolder = style.button("Buka folder kerja",true,v -> chooseWorkspace(section.mode));
         cloneRepo = style.button("Clone repo",false,v -> pickPhoneFolder(true,section.mode));
         dataFolder = style.button("",false,v -> openDataFolder());
-        for (Button action : new Button[]{openFolder,cloneRepo,dataFolder}) {
+        importSession=style.button("Impor sesi laptop",false,v -> {
+            Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(pick,IMPORT_SESSION);
+        });
+        for (Button action : new Button[]{openFolder,cloneRepo,importSession,dataFolder}) {
             LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1,-2);
             row.bottomMargin = style.dp(8);
             action.setMinHeight(style.dp(52));
@@ -265,6 +275,19 @@ public class ConsoleActivity extends Activity {
     private void render() {
         redrawPending = false;
         boolean ready = service != null && service.ready;
+        if(ready && section!=null && pendingTransfer!=null) {
+            Uri uri=pendingTransfer;
+            pendingTransfer=null;
+            service.importSession(section,uri);
+        }
+        if(ready && section!=null && selected==0) {
+            SessionTransfer.Imported imported=service.imports.remove(section);
+            if(imported!=null) {
+                if(section==AgentSection.CODEX) service.signIn(imported.folder,imported.id);
+                else select(service.open(section.mode,imported.folder,imported.id,section));
+                return;
+            }
+        }
         if (ready && pendingPhoneFolder != null) {
             File folder = new File(pendingPhoneFolder);
             String repo = pendingCloneRepo;
@@ -295,6 +318,7 @@ public class ConsoleActivity extends Activity {
         openFolder.setEnabled(ready);
         cloneRepo.setEnabled(ready);
         dataFolder.setEnabled(ready);
+        importSession.setEnabled(ready && !service.importing.contains(section) && (section!=AgentSection.CLAUDE || service.claudeError==null));
         terminal.setVisibility(shell ? View.VISIBLE : View.GONE);
         keys.setVisibility(shell ? View.VISIBLE : View.GONE);
         if (s == null && terminal.attachSession(null)) {
@@ -310,6 +334,7 @@ public class ConsoleActivity extends Activity {
         String note = service == null ? null : service.error;
         if (section == AgentSection.CODEX && service != null && service.loginStatus != null) note = service.loginStatus;
         if (section == AgentSection.CLAUDE && service != null && service.claudeError != null) note = service.claudeError;
+        if (!shell && section!=null && ready && service.importStatus.containsKey(section)) note=service.importStatus.get(section);
         if (!shell) {
             String status = note != null ? note : ready || section == null ? "" : "Menyiapkan terminal…";
             homeStatus.setText(status);
@@ -366,7 +391,10 @@ public class ConsoleActivity extends Activity {
         if (ready) Collections.addAll(names,"Buka " + section.title,section.folderAction,"Clone repo","Login GitHub","Periksa CLI","Latar terminal");
         String mode = ready ? service.modes.get(selected) : null;
         final File activeFolder = isAgent(mode) ? service.folders.get(selected) : null;
-        if (activeFolder != null) names.add(2, "Sesi baru di folder ini");
+        if (activeFolder != null) {
+            names.add(2,"Git · Changes & History");
+            names.add(3,"Sesi baru di folder ini");
+        }
         List<Integer> ids = ready ? service.sessionIds(section) : Collections.emptyList();
         if (!ids.isEmpty()) names.add("Hapus sesi");
         if (ready && section == AgentSection.CODEX && service.login != null) names.add("Batalkan login");
@@ -378,6 +406,9 @@ public class ConsoleActivity extends Activity {
                 return;
             }
             switch (names.get(which)) {
+                case "Git · Changes & History":
+                    startActivity(new Intent(this,GitActivity.class).putExtra(GitActivity.FOLDER,activeFolder.getPath()));
+                    break;
                 case "Back to menu": enterSection(null); break;
                 case "Open Codex Folder":
                 case "Open Claude Folder": openDataFolder(); break;
@@ -445,6 +476,10 @@ public class ConsoleActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==IMPORT_SESSION && result==RESULT_OK && data!=null) {
+            pendingTransfer=data.getData();
+            render();
+        }
         if ((request == PICK_PHONE_FOLDER || request == PICK_CLAUDE_FOLDER) && result == RESULT_OK && data != null) {
             pendingAgentMode = request == PICK_CLAUDE_FOLDER ? "claude" : "agent";
             pendingPhoneFolder = data.getStringExtra(PhoneFolderActivity.FOLDER);
@@ -457,6 +492,7 @@ public class ConsoleActivity extends Activity {
         state.putString("pendingPhoneFolder", pendingPhoneFolder);
         state.putString("pendingCloneRepo", pendingCloneRepo);
         state.putString("pendingAgentMode", pendingAgentMode);
+        state.putParcelable("pendingTransfer",pendingTransfer);
         state.putString("section", section == null ? null : section.mode);
         state.putInt("selected", selected);
     }

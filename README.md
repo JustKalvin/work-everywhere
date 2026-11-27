@@ -2,6 +2,27 @@
 
 APK Android pribadi untuk mengerjakan repo di HP ARM64 melalui terminal interaktif Codex CLI atau Claude Code. Kedua agent dan Git berjalan di HP. Login, model, dan GitHub menggunakan internet.
 
+Lihat [matriks pengujian HP dan tablet Android](docs/kompatibilitas-android.md) untuk profil dan hasil per perangkat.
+
+## Melanjutkan sesi laptop di Android
+
+Di laptop, jeda agent setelah giliran selesai. Dari folder Work Everywhere, pilih percakapan yang berasal dari worktree tujuan transfer. Contoh PowerShell berikut memakai Codex. Ganti `codex` dengan `claude` untuk Claude Code.
+
+```powershell
+python tools/export_session.py codex --repo C:\Projects\aplikasi --list
+python tools/export_session.py codex --repo C:\Projects\aplikasi --session UUID-DARI-DAFTAR --out "$env:USERPROFILE\Downloads\aplikasi.we-session.zip"
+```
+
+Salin ZIP ke **Download** di HP atau tablet melalui USB. Di Work Everywhere, pilih agent asal → **Impor sesi laptop** → pilih ZIP. Aplikasi memulihkan percakapan dan membuka terminal di salinan privat repo di `~/projects`. Setelah transfer, laptop bisa dimatikan. Agent memakai login di perangkat Android.
+
+Paket berisi riwayat commit branch aktif, staging, perubahan yang belum di-stage, file untracked yang tidak diabaikan Git, serta percakapan yang dipilih. ZIP dapat berisi kode privat dan isi pesan. Simpan di tempat yang kamu percaya. Untuk remote GitHub bernama `origin`, aplikasi juga memulihkan URL HTTPS bersih dan referensi upstream yang tersedia. Ekspor ulang ke nama file baru. Mengimpor paket yang sama kembali membuka pekerjaan lokal yang sudah dipulihkan. Untuk saat ini, selesaikan konflik dan gunakan worktree lengkap tanpa submodule sebelum transfer.
+
+## Memeriksa perubahan Git
+
+Dari terminal agent, pilih **Sesi → Git · Changes & History**. **Changes** menampilkan diff staged dan unstaged secara terpisah, termasuk untuk satu file yang di-stage sebagian. Ketuk file untracked untuk membaca isinya sebagai diff. **History** menampilkan commit branch aktif. Ketuk commit lalu file untuk melihat perubahannya. Untuk merge, diff menggunakan parent pertama.
+
+Label **Ada di** dan **Lokal** memakai referensi upstream di perangkat dari fetch terakhir. Setelah agent menjalankan `git fetch`, ketuk **Muat ulang** untuk melihat status terbaru. Tanpa upstream atau referensi yang bisa dibaca, layar menampilkan keterangannya.
+
 ## Mulai pada POCO
 
 1. Pasang APK bertanda tangan dan buka Work Everywhere. Pilih **Claude Code** (oranye) atau **Codex** (hijau). Setiap bagian memiliki daftar sesinya sendiri.

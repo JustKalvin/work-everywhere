@@ -1,10 +1,12 @@
 param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
-    [string]$KeyDirectory = "$env:LOCALAPPDATA\WorkEverywhere\signing"
+    [string]$KeyDirectory = "$env:LOCALAPPDATA\WorkEverywhere\signing",
+    [string]$UnsignedApk,
+    [string]$OutputApk
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$unsigned = Join-Path $root 'app/build/outputs/apk/release/app-release-unsigned.apk'
+$unsigned = if ($UnsignedApk) { $UnsignedApk } else { Join-Path $root 'app/build/outputs/apk/release/app-release-unsigned.apk' }
 if (!(Test-Path -LiteralPath $unsigned)) { throw "Build :app:assembleRelease before signing" }
 $keytoolCommand = Get-Command keytool.exe -ErrorAction SilentlyContinue
 if ($keytoolCommand) { $keytool = $keytoolCommand.Source }
@@ -29,7 +31,7 @@ try {
         & $keytool -genkeypair -storetype PKCS12 -keystore $store -alias work-everywhere -storepass:env WORK_APK_PASSWORD -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=Work Everywhere'
         if ($LASTEXITCODE) { throw 'Cannot generate signing key' }
     }
-    $apk = Join-Path $root '.build/Work-Everywhere-arm64.apk'
+    $apk = if ($OutputApk) { $OutputApk } else { Join-Path $root '.build/Work-Everywhere-arm64.apk' }
     $signer = Join-Path $Sdk 'build-tools/36.0.0/apksigner.bat'
     & $signer sign --ks $store --ks-pass env:WORK_APK_PASSWORD --out $apk $unsigned
     if ($LASTEXITCODE) { throw 'Signing failed' }
