@@ -95,25 +95,32 @@ final class SessionTransfer {
         JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
         if(meta.getInt("version")!=1 || !meta.getString("agent").equals(owner==AgentSection.CLAUDE ? "claude" : "codex"))
             throw new IOException("Choose a session archive for "+owner.title+".");
-        String id=meta.getString("session");
-        if(!UUID.fromString(id).toString().equals(id)) throw new IOException("Invalid session ID.");
+        String sourceId=meta.getString("session");
+        if(!UUID.fromString(sourceId).toString().equals(sourceId)) throw new IOException("Invalid session ID.");
         String project=meta.getString("project").replaceAll("[^a-zA-Z0-9_-]","-");
         if(project.length()>48) project=project.substring(0,48);
         File projects=child(privateHome,"projects"); mkdir(projects);
-        File dest=child(projects,project+"-"+id.substring(0,8));
+        String id=sourceId;
+        File dest=child(projects,project+"-"+sourceId.substring(0,8));
+        String copyId=UUID.nameUUIDFromBytes(("work-everywhere/import/"+hash).getBytes(StandardCharsets.US_ASCII)).toString();
+        File copy=child(projects,project+"-"+copyId);
+        // Prefer an existing copy of this ZIP even if the original import has since been cleaned up.
+        if(matchesArchive(copy,hash) || (!matchesArchive(dest,hash) && (dest.exists() || existingLog(privateHome,owner,sourceId)))) {
+            dest=copy;
+            id=copyId;
+        }
+        if(dest.exists() && !matchesArchive(dest,hash))
+            throw new IOException("The folder for this archive is occupied: "+dest.getName());
+        if(!dest.exists() && !id.equals(sourceId) && existingLog(privateHome,owner,id))
+            throw new IOException("A conversation for this archive exists without its workspace.");
         String relative=meta.optString("cwd",".");
         File cwd=relative.equals(".") ? dest : child(dest,relative);
         File log=new File(stage,"thread.jsonl"), prepared=new File(stage,"prepared.jsonl");
-        String date=rewriteLog(log,prepared,cwd,id,owner);
+        String date=rewriteLog(log,prepared,cwd,sourceId,id,owner);
         String logPath=owner==AgentSection.CLAUDE ? ".claude/projects/"+cwd.getPath().replaceAll("[^a-zA-Z0-9]","-")+"/"+id+".jsonl" :
             ".codex/sessions/"+date.replace('-','/')+"/rollout-"+date+"T00-00-00-"+id+".jsonl";
         File transcript=child(privateHome,logPath);
-        File marker=new File(dest,".git/work-everywhere-transfer");
-        if(dest.exists()) {
-            if(!marker.isFile() || !hash.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8)))
-                throw new IOException("Another transfer already uses this destination folder.");
-        } else {
-            if(existingLog(privateHome,owner,id)) throw new IOException("This session already exists on this device.");
+        if(!dest.exists()) {
             File repo=new File(stage,"repo"); mkdir(repo);
             restoreRepo(meta,stage,repo);
             if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("The original session folder is missing from the restored repository.");
@@ -125,6 +132,9 @@ final class SessionTransfer {
             Files.move(prepared.toPath(),transcript.toPath());
         }
         return new Imported(cwd,transcript,id,dest,hash);
+    }
+    private static boolean matchesArchive(File folder,String hash) throws IOException {
+        return hash.equals(CleanerSources.marker(new File(folder,".git/work-everywhere-transfer")));
     }
     private static void discardStage(File stage) throws IOException {
         // A generated transaction directory under the private transfer cache. Never follow links.
@@ -148,7 +158,7 @@ final class SessionTransfer {
         }
         return false;
     }
-    private static String rewriteLog(File source,File dest,File cwd,String id,AgentSection owner) throws Exception {
+    private static String rewriteLog(File source,File dest,File cwd,String sourceId,String localId,AgentSection owner) throws Exception {
         boolean found=false;
         String date=null;
         try(InputStream in=new BufferedInputStream(new FileInputStream(source));
@@ -165,14 +175,21 @@ final class SessionTransfer {
                     if(owner==AgentSection.CODEX) {
                         JSONObject payload=row.optJSONObject("payload");
                         if("session_meta".equals(row.optString("type"))) {
-                            if(payload==null || !id.equals(payload.optString("id"))) throw new IOException("The Codex conversation ID does not match.");
+                            if(payload==null || !sourceId.equals(payload.optString("id"))) throw new IOException("The Codex conversation ID does not match.");
+                            payload.put("id",localId);
+                            if(sourceId.equals(payload.optString("session_id"))) payload.put("session_id",localId);
                             String timestamp=payload.optString("timestamp",row.optString("timestamp"));
                             if(timestamp.length()<10 || !timestamp.substring(0,10).matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new IOException("Invalid Codex conversation date.");
                             date=timestamp.substring(0,10); found=true; payload.put("cwd",cwd.getPath());
                             if(payload.has("runtime_workspace_roots")) payload.put("runtime_workspace_roots",new JSONArray().put(cwd.getPath()));
-                        } else if("turn_context".equals(row.optString("type")) && payload!=null) payload.put("cwd",cwd.getPath());
-                    } else if(row.has("sessionId")) {
-                        if(id.equals(row.optString("sessionId"))) { found=true; if(row.has("cwd")) row.put("cwd",cwd.getPath()); }
+                        } else if("turn_context".equals(row.optString("type")) && payload!=null) {
+                            payload.put("cwd",cwd.getPath());
+                            if(payload.has("runtime_workspace_roots")) payload.put("runtime_workspace_roots",new JSONArray().put(cwd.getPath()));
+                        }
+                    } else if(sourceId.equals(row.optString("sessionId"))) {
+                        found=true;
+                        row.put("sessionId",localId);
+                        if(row.has("cwd")) row.put("cwd",cwd.getPath());
                     }
                     out.write(row.toString()); out.newLine(); line.reset();
                 }

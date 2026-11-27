@@ -14,6 +14,8 @@ Mulai APK 0.9.0, Work Everywhere dapat menerima sesi laptop dan mengembalikan se
 
 ## Memindahkan sesi
 
+Jika kamu mengirim versi terbaru dari sesi yang sudah ada di HP, impor ZIP baru seperti biasa. Aplikasi membuat salinan percakapan dan folder kerja tersendiri untuk versi itu. Perubahan pada sesi lama di HP tetap tersimpan. Memilih ZIP yang sama lagi membuka salinan yang sudah ada.
+
 - **Laptop ke HP.** Dari sesi Codex di laptop, jalankan `$move-session-to-phone` (Claude Code memakai `/move-session-to-phone`). Skill menyiapkan ZIP dan menunggu konfirmasi SHA-256 dari HP. Di aplikasi, pilih agent asal → **Import laptop session** lalu pilih ZIP dari **Internal storage → agent_sessions**.
 - **HP ke laptop.** Dari sesi Codex di HP, jalankan `$move-session-to-laptop` (Claude Code memakai `/move-session-to-laptop`). Untuk repo yang sebelumnya dikirim dari laptop, penerima mengenali worktree asal dari arsip keberangkatan. Untuk sesi yang bermula di HP, klik **Select return worktree** di laptop. Baca daftar konflik dan rencana di sesi HP, lalu setujui rencana untuk memulihkan. Laporan terakhir menampilkan folder dan perintah untuk melanjutkan sesi.
 - **Jika koneksi terputus.** Buka kembali penerima dan Work Everywhere pada jaringan yang sama. Pengiriman yang sedang menunggu dicoba ulang. Skill dapat menunggu ID transfer yang sama. Bila ada nama file yang sama dengan isi berbeda, lihat pesannya di **Pair to Laptop** dan gunakan nama ZIP baru.

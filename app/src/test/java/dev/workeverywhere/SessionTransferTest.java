@@ -9,6 +9,68 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SessionTransferTest {
+    private static byte[] sessionArchive(AgentSection agent,String id,String revision) throws Exception {
+        boolean codex=agent==AgentSection.CODEX;
+        JSONObject meta=new JSONObject().put("version",1).put("agent",codex?"codex":"claude").put("session",id)
+            .put("project","work").put("cwd",".").put("branch","main").put("head","");
+        JSONObject message=new JSONObject().put("cwd","/laptop/work").put("revision",revision);
+        JSONObject row=codex ? new JSONObject().put("type","session_meta").put("timestamp","2026-11-27T12:00:00Z")
+            .put("payload",message.put("id",id).put("session_id",id)) : message.put("sessionId",id);
+        Map<String,String> entries=new LinkedHashMap<>();
+        entries.put("manifest.json",meta.toString());
+        entries.put("thread.jsonl",row+"\n");
+        entries.put("staged.patch","");
+        entries.put("working.patch","");
+        entries.put("untracked/revision.txt",revision);
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(bytes)) {
+            for(Map.Entry<String,String> entry:entries.entrySet()) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(entry.getKey()));
+                zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+    @Test public void updatedExportOfTheSameConversationPreservesBothPhoneWorkspacesAndHistories() throws Exception {
+        for(AgentSection agent:AgentSection.values()) {
+            Path scratch=Files.createTempDirectory("session-reimport");
+            SessionTransfer importer=new SessionTransfer(scratch.toFile(),"git",null);
+            String id=UUID.randomUUID().toString();
+            byte[] first=sessionArchive(agent,id,"old"), next=sessionArchive(agent,id,"latest");
+            SessionTransfer.Imported old=importer.restore(new ByteArrayInputStream(first),agent);
+            assertEquals(id,old.id);
+            Files.write(old.root.toPath().resolve("revision.txt"),new byte[]{1});
+            Files.write(old.transcript.toPath(),new byte[]{2},StandardOpenOption.APPEND);
+            byte[] phoneHistory=Files.readAllBytes(old.transcript.toPath());
+
+            SessionTransfer.Imported latest=importer.restore(new ByteArrayInputStream(next),agent);
+            assertNotEquals(old.id,latest.id);
+            assertNotEquals(old.root,latest.root);
+            assertNotEquals(old.transcript,latest.transcript);
+            assertArrayEquals(new byte[]{1},Files.readAllBytes(old.root.toPath().resolve("revision.txt")));
+            assertArrayEquals(phoneHistory,Files.readAllBytes(old.transcript.toPath()));
+            assertEquals("latest",new String(Files.readAllBytes(latest.root.toPath().resolve("revision.txt")),StandardCharsets.UTF_8));
+            JSONObject row=new JSONObject(new String(Files.readAllBytes(latest.transcript.toPath()),StandardCharsets.UTF_8));
+            JSONObject data=agent==AgentSection.CODEX ? row.getJSONObject("payload") : row;
+            assertEquals("latest",data.getString("revision"));
+            assertEquals(latest.folder.getPath(),data.getString("cwd"));
+            if(agent==AgentSection.CODEX) {
+                assertEquals(latest.id,data.getString("id"));
+                assertEquals(latest.id,data.getString("session_id"));
+            } else assertEquals(latest.id,data.getString("sessionId"));
+
+            assertEquals(old.root,importer.restore(new ByteArrayInputStream(first),agent).root);
+            // Replaying the new archive after the original workspace is gone still opens the edited copy.
+            Files.move(old.root.toPath(),scratch.resolve("old-workspace"));
+            Files.move(old.transcript.toPath(),scratch.resolve("old-history"));
+            Files.write(latest.root.toPath().resolve("revision.txt"),new byte[]{3});
+            SessionTransfer.Imported replay=importer.restore(new ByteArrayInputStream(next),agent);
+            assertEquals(latest.root,replay.root);
+            assertEquals(latest.id,replay.id);
+            assertArrayEquals(new byte[]{3},Files.readAllBytes(replay.root.toPath().resolve("revision.txt")));
+        }
+    }
     @Test public void aPackageCannotWriteOutsideItsNewWorkspace() throws Exception {
         Path scratch=Files.createTempDirectory("transfer-boundary");
         Path existing=scratch.resolve("keep.txt");
