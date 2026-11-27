@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.*;
+import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
@@ -33,7 +34,7 @@ public class ConsoleActivity extends Activity {
     private View rule;
     TextView heading, subtitle, homeStatus, homeTitle;
     HorizontalScrollView keys;
-    Button menu, browser, keyboard, openFolder, cloneRepo, dataFolder, importSession;
+    Button menu, browser, keyboard, voice, openFolder, cloneRepo, dataFolder, importSession;
     ChatStyle style;
     SessionService service;
     int selected;
@@ -166,6 +167,10 @@ public class ConsoleActivity extends Activity {
         keys.setHorizontalScrollBarEnabled(false);
         LinearLayout keyRow = new LinearLayout(this);
         keys.addView(keyRow);
+        voice = style.button("Voice", false, v -> openVoiceDraft());
+        voice.setPadding(0, 0, 0, 0);
+        voice.setFocusableInTouchMode(false);
+        keyRow.addView(voice, new LinearLayout.LayoutParams(style.dp(56), style.dp(48)));
         String[] labels = {"Esc", "Tab", "↑", "↓", "↵", "Ctrl-C"};
         String[] seq = {"\u001b", "\t", "\u001b[A", "\u001b[B", "\r", "\u0003"};
         for (int i=0; i<labels.length; i++) {
@@ -357,6 +362,7 @@ public class ConsoleActivity extends Activity {
         }
         keyboard.setVisibility(s != null && s.isRunning() ? View.VISIBLE : View.GONE);
         String mode = s == null ? "" : service.modes.get(selected);
+        voice.setVisibility(isAgent(mode) && s.isRunning() ? View.VISIBLE : View.GONE);
         boolean waiting = section == AgentSection.CODEX && service != null && service.authorizationPage != null;
         boolean claudeBrowser = service != null && service.claudeLoginPages.containsKey(selected);
         browser.setVisibility((waiting || claudeBrowser || "github".equals(mode)) ? View.VISIBLE : View.GONE);
@@ -675,6 +681,45 @@ public class ConsoleActivity extends Activity {
         terminal.post(() -> {
             if (terminal.hasWindowFocus() && terminal.hasFocus() && current() == session)
                 getSystemService(InputMethodManager.class).showSoftInput(terminal, 0);
+        });
+    }
+
+    private void openVoiceDraft() {
+        TerminalSession target = current();
+        if (target == null || !target.isRunning() || !isAgent(service.modes.get(selected))) return;
+        EditText draft = new EditText(this);
+        draft.setId(android.R.id.edit);
+        draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        draft.setMinLines(2);
+        draft.setMaxLines(5);
+        draft.setHint("Tap the microphone on your keyboard");
+        FrameLayout field = new FrameLayout(this);
+        field.setPadding(style.dp(24), style.dp(8), style.dp(24), 0);
+        field.addView(draft);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Dictate a prompt")
+            .setView(field)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Insert", null)
+            .create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        draft.requestFocus();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            // The terminal treats line breaks and control characters as keystrokes.
+            String prompt = draft.getText().toString().replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\p{Cc}", "");
+            if (prompt.trim().isEmpty()) {
+                draft.setError("Enter a prompt first.");
+                return;
+            }
+            if (current() != target || !target.isRunning() || target.getEmulator() == null) {
+                draft.setError("This session is no longer available.");
+                return;
+            }
+            recordTerminalInput();
+            target.getEmulator().paste(prompt);
+            dialog.dismiss();
+            showTerminalKeyboard();
         });
     }
 
