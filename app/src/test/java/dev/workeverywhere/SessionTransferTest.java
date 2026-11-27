@@ -9,12 +9,28 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SessionTransferTest {
+    @Test public void aPackageCannotWriteOutsideItsNewWorkspace() throws Exception {
+        Path scratch=Files.createTempDirectory("transfer-boundary");
+        Path existing=scratch.resolve("keep.txt");
+        Files.write(existing,new byte[]{9});
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(bytes)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("untracked/../../keep.txt"));
+            zip.write(new byte[]{0}); zip.closeEntry();
+        }
+        SessionTransfer importer=new SessionTransfer(scratch.toFile(),"git",null);
+        try {
+            importer.restore(new ByteArrayInputStream(bytes.toByteArray()),AgentSection.CODEX);
+            fail("path traversal");
+        } catch(IOException expected) { assertTrue(expected.getMessage().contains("Path")); }
+        assertArrayEquals(new byte[]{9},Files.readAllBytes(existing));
+    }
     @Test public void exportedConversationResumesWithItsBranchIndexAndLocalFiles() throws Exception {
         for (String agent:Arrays.asList("codex","claude")) {
             Path scratch=Files.createTempDirectory("transfer-"+agent);
             Path repo=Files.createDirectory(scratch.resolve("work"));
             GitWorktree git=new GitWorktree(repo.toFile(),"git",null);
-            git.command("init","-b","feature/test");
+            git.command("init","-b","feature/test","--object-format="+(agent.equals("claude") ? "sha256" : "sha1"));
             git.command("config","user.name","Test"); git.command("config","user.email","test@example.invalid");
             Path tracked=repo.resolve("partial.txt");
             Files.write(tracked,"base\n".getBytes(StandardCharsets.UTF_8)); git.command("add",".");
@@ -23,6 +39,8 @@ public class SessionTransferTest {
             Files.write(tracked,"working\n".getBytes(StandardCharsets.UTF_8));
             byte[] untracked={0,10,13,42};
             Files.write(repo.resolve("notes.bin"),untracked);
+            Files.write(repo.resolve("intent.txt"),"draft\n".getBytes(StandardCharsets.UTF_8));
+            git.command("add","-N","intent.txt");
             String id=UUID.randomUUID().toString();
             Path profile=scratch.resolve("desktop-profile");
             Path transcript=agent.equals("codex") ? profile.resolve("sessions/2026/11/27/rollout-2026-11-27T10-00-00-"+id+".jsonl") :

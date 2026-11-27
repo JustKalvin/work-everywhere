@@ -14,7 +14,7 @@ def make(output, repo, agent):
     if agent == "codex":
         records = [
             ("session_meta", dict(id=session, session_id=session, timestamp=timestamp, cwd=str(repo), originator="codex_cli_rs",
-                                 cli_version="0.172.0", source="cli", model_provider="openai")),
+                                 cli_version="0.172.0", source="cli", model_provider="fixture")),
             ("response_item", dict(type="message", role="user", content=[dict(type="input_text", text=user)])),
             ("event_msg", dict(type="user_message", message=user, images=[], text_elements=[])),
             ("response_item", dict(type="message", role="assistant", content=[dict(type="output_text", text=answer)])),

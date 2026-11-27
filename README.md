@@ -17,6 +17,8 @@ Salin ZIP ke **Download** di HP atau tablet melalui USB. Di Work Everywhere, pil
 
 Paket berisi riwayat commit branch aktif, staging, perubahan yang belum di-stage, file untracked yang tidak diabaikan Git, serta percakapan yang dipilih. ZIP dapat berisi kode privat dan isi pesan. Simpan di tempat yang kamu percaya. Untuk remote GitHub bernama `origin`, aplikasi juga memulihkan URL HTTPS bersih dan referensi upstream yang tersedia. Ekspor ulang ke nama file baru. Mengimpor paket yang sama kembali membuka pekerjaan lokal yang sudah dipulihkan. Untuk saat ini, selesaikan konflik dan gunakan worktree lengkap tanpa submodule sebelum transfer.
 
+Ekspor mendukung repo SHA-1 dan SHA-256 serta entri `git add -N`. Ekspor akan menjelaskan kendalanya jika worktree menggunakan Git LFS/filter checkout, sparse checkout, atau file bertanda `assume-unchanged`.
+
 ## Memeriksa perubahan Git
 
 Dari terminal agent, pilih **Sesi → Git · Changes & History**. **Changes** menampilkan diff staged dan unstaged secara terpisah, termasuk untuk satu file yang di-stage sebagian. Ketuk file untracked untuk membaca isinya sebagai diff. **History** menampilkan commit branch aktif. Ketuk commit lalu file untuk melihat perubahannya. Untuk merge, diff menggunakan parent pertama.

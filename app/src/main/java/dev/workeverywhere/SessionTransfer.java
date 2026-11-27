@@ -17,11 +17,15 @@ final class SessionTransfer {
         Imported(File folder,File transcript,String id) { this.folder=folder; this.transcript=transcript; this.id=id; }
     }
     private final File home;
+    private final File stagingRoot;
     private final String executable;
     private final String[] environment;
     private static final Set<String> ENTRIES=new HashSet<>(Arrays.asList("manifest.json","history.bundle","staged.patch","working.patch","thread.jsonl"));
     SessionTransfer(File home,String executable,String[] environment) {
-        this.home=home; this.executable=executable; this.environment=environment;
+        this(home,home,executable,environment);
+    }
+    SessionTransfer(File home,File stagingRoot,String executable,String[] environment) {
+        this.home=home; this.stagingRoot=stagingRoot; this.executable=executable; this.environment=environment;
     }
     private static File child(File base,String name) throws IOException {
         if(name.isEmpty() || name.contains("\\") || name.contains(":") || name.indexOf(0)>=0) throw new IOException("Path transfer tidak valid.");
@@ -65,7 +69,8 @@ final class SessionTransfer {
     Imported restore(InputStream source,AgentSection owner) throws Exception {
         File privateHome=home.getCanonicalFile();
         mkdir(privateHome);
-        File stage=Files.createTempDirectory(privateHome.toPath(),".import-").toFile();
+        File cache=stagingRoot.getCanonicalFile(); mkdir(cache);
+        File stage=Files.createTempDirectory(cache.toPath(),".import-").toFile();
         try {
             String hash=unpack(source,stage);
             JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
@@ -99,7 +104,7 @@ final class SessionTransfer {
                 }
                 if(!transcript.exists()) {
                     mkdir(transcript.getParentFile());
-                    Files.createLink(transcript.toPath(),prepared.toPath());
+                    Files.move(prepared.toPath(),transcript.toPath());
                 }
             }
             return new Imported(cwd,transcript,id);
@@ -117,11 +122,14 @@ final class SessionTransfer {
         }
     }
     private static boolean existingLog(File home,AgentSection agent,String id) throws IOException {
-        File root=child(home,agent==AgentSection.CLAUDE ? ".claude/projects" : ".codex/sessions");
-        if(!root.isDirectory()) return false;
-        try(java.util.stream.Stream<Path> paths=Files.walk(root.toPath())) {
-            return paths.anyMatch(p -> p.getFileName().toString().endsWith(id+".jsonl"));
+        String[] logs=agent==AgentSection.CLAUDE ? new String[]{".claude/projects"} : new String[]{".codex/sessions",".codex/archived_sessions"};
+        for(String name:logs) {
+            File root=child(home,name);
+            if(root.isDirectory()) try(java.util.stream.Stream<Path> paths=Files.walk(root.toPath())) {
+                if(paths.anyMatch(p -> p.getFileName().toString().endsWith(id+".jsonl"))) return true;
+            }
         }
+        return false;
     }
     private static String rewriteLog(File source,File dest,File cwd,String id,AgentSection owner) throws Exception {
         boolean found=false;
@@ -160,14 +168,16 @@ final class SessionTransfer {
     private void restoreRepo(JSONObject meta,File stage,File repo) throws Exception {
         GitWorktree git=new GitWorktree(repo,executable,environment);
         String branch=meta.getString("branch"), head=meta.getString("head");
-        git.command("init","--quiet");
+        String format=meta.optString("object_format","sha1");
+        if(!format.equals("sha1") && !format.equals("sha256")) throw new IOException("Format objek Git tidak didukung.");
+        git.command("init","--quiet","--object-format="+format);
         if(!branch.isEmpty()) {
             git.command("check-ref-format","--branch",branch);
             git.command("symbolic-ref","HEAD","refs/heads/"+branch);
         }
         File bundle=new File(stage,"history.bundle");
         if(!head.isEmpty()) {
-            if(!head.matches("[a-f0-9]{40}")) throw new IOException("Commit asal tidak valid.");
+            if(!head.matches(format.equals("sha1") ? "[a-f0-9]{40}" : "[a-f0-9]{64}")) throw new IOException("Commit asal tidak valid.");
             git.command("-c","fetch.fsckObjects=true","fetch","--no-tags","--",bundle.getPath(),"HEAD");
             if(!head.equals(git.command("rev-parse","FETCH_HEAD").output.trim())) throw new IOException("HEAD berbeda dari manifest.");
             if(branch.isEmpty()) git.command("update-ref","--no-deref","HEAD",head);
@@ -177,6 +187,12 @@ final class SessionTransfer {
         if(!staged.isFile() || !working.isFile()) throw new IOException("Patch transfer tidak lengkap.");
         if(staged.length()>0) git.command("apply","--index","--binary","--whitespace=nowarn","--",staged.getPath());
         if(working.length()>0) git.command("apply","--binary","--whitespace=nowarn","--",working.getPath());
+        JSONArray intent=meta.optJSONArray("intent");
+        if(intent!=null) for(int i=0;i<intent.length();i++) {
+            String name=intent.getString(i);
+            child(repo,name);
+            git.command("add","--intent-to-add","--",name);
+        }
         File extras=new File(stage,"untracked");
         if(extras.isDirectory()) Files.walkFileTree(extras.toPath(),new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult visitFile(Path p,BasicFileAttributes attrs) throws IOException {

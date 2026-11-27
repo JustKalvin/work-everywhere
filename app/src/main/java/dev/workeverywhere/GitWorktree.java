@@ -76,9 +76,16 @@ final class GitWorktree {
         if (result.code!=0) throw new IOException(result.error.isEmpty() ? "Git gagal ("+result.code+")." : result.error);
         return result;
     }
+    enum Group {
+        STAGED("Staged"), UNSTAGED("Unstaged"), UNTRACKED("Untracked"), CONFLICT("Konflik"), COMMIT("Commit");
+        private final String label;
+        Group(String label) { this.label=label; }
+        public String toString() { return label; }
+    }
     static final class Change {
-        final String group, kind, path, from;
-        Change(String group,String kind,String path,String from) {
+        final Group group;
+        final String kind, path, from;
+        Change(Group group,String kind,String path,String from) {
             this.group=group; this.kind=kind; this.path=path; this.from=from;
         }
         public String toString() { return kind+"   "+(from==null ? path : from+" → "+path); }
@@ -92,18 +99,22 @@ final class GitWorktree {
             char x=record.charAt(0), y=record.charAt(1);
             String path=record.substring(3);
             String from=("RC".indexOf(x)>=0 || "RC".indexOf(y)>=0) ? entries[++i] : null;
-            if (x=='?') changes.add(new Change("Untracked","?",path,null));
+            if (x=='?') changes.add(new Change(Group.UNTRACKED,"?",path,null));
+            else if (x=='U' || y=='U' || (x==y && (x=='D' || x=='A'))) {
+                changes.add(new Change(Group.CONFLICT,record.substring(0,2),path,null));
+            }
             else {
-                if (x!=' ') changes.add(new Change("Staged",String.valueOf(x),path,from));
-                if (y!=' ') changes.add(new Change("Unstaged",String.valueOf(y),path,"RC".indexOf(y)>=0 ? from : null));
+                if (x!=' ') changes.add(new Change(Group.STAGED,String.valueOf(x),path,from));
+                if (y!=' ') changes.add(new Change(Group.UNSTAGED,String.valueOf(y),path,"RC".indexOf(y)>=0 ? from : null));
             }
         }
         return changes;
     }
     String diff(Change change) throws IOException {
         List<String> args=new ArrayList<>(Arrays.asList("diff","--no-color","--no-ext-diff","--no-textconv"));
-        if (change.group.equals("Staged")) args.add("--cached");
-        boolean untracked=change.group.equals("Untracked");
+        if (change.group==Group.STAGED) args.add("--cached");
+        if (change.group==Group.CONFLICT) args.add("--cc");
+        boolean untracked=change.group==Group.UNTRACKED;
         if (untracked) Collections.addAll(args,"--no-index","--","/dev/null",change.path);
         else addPaths(args,change);
         return patch(args,untracked);
@@ -132,10 +143,11 @@ final class GitWorktree {
         return branch.code==0 ? branch.output.trim() : "Detached HEAD";
     }
     String upstream() throws IOException {
-        String ref=command("for-each-ref","--format=%(refname:short)%00%(upstream:short)","refs/heads/"+branch()).output;
+        String branch=branch();
+        String ref=command("for-each-ref","--format=%(refname:short)%00%(upstream:short)","refs/heads/"+branch).output;
         for(String row:ref.split("\n")) {
             String[] fields=row.split("\0",-1);
-            if(fields.length==2 && !fields[1].isEmpty() && fields[0].equals(branch())) {
+            if(fields.length==2 && !fields[1].isEmpty() && fields[0].equals(branch)) {
                 return run(4096,"rev-parse","--verify","@{upstream}^{commit}").code==0 ?
                     fields[1] : "Upstream belum tersedia · "+fields[1];
             }
@@ -170,8 +182,8 @@ final class GitWorktree {
         List<Change> result=new ArrayList<>();
         for(int i=0;i+1<fields.length;) {
             String kind=fields[i++], first=fields[i++];
-            if(kind.startsWith("R") || kind.startsWith("C")) result.add(new Change("Commit",kind,fields[i++],first));
-            else result.add(new Change("Commit",kind,first,null));
+            if(kind.startsWith("R") || kind.startsWith("C")) result.add(new Change(Group.COMMIT,kind,fields[i++],first));
+            else result.add(new Change(Group.COMMIT,kind,first,null));
         }
         return result;
     }

@@ -5,17 +5,17 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
 import zipfile
 
 
-def git(repo, *args, check=True):
+def git(repo, *args, check=True, input_bytes=None):
     result = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), *args],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if check and result.returncode:
         raise ValueError(result.stderr.decode(errors="replace").strip() or "Git command failed")
     return result.stdout
@@ -66,14 +66,25 @@ def snapshot(repo):
     staged = git(repo, "diff", "--cached", *flags)
     working = git(repo, "diff", *flags)
     untracked = git(repo, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
-    return head, branch, staged, working, [os.fsdecode(p) for p in untracked if p]
+    names = ["diff", "--cached", "--name-only", "--no-renames", "-z"]
+    visible = set(git(repo, *names, "--ita-visible-in-index").split(b"\0"))
+    invisible = set(git(repo, *names, "--ita-invisible-in-index").split(b"\0"))
+    intent = sorted(os.fsdecode(p) for p in visible - invisible if p)
+    return head, branch, staged, working, [os.fsdecode(p) for p in untracked if p], intent
 
 
 def export(repo, agent, identifier, transcript, cwd, output):
     if git(repo, "ls-files", "-u"):
         raise ValueError("Resolve Git conflicts before transfer.")
-    if any(row.startswith((b"S ", b"s ")) for row in git(repo, "ls-files", "-v", "-z").split(b"\0")):
+    flags = git(repo, "ls-files", "-v", "-z").split(b"\0")
+    if any(row.startswith((b"S ", b"s ")) for row in flags):
         raise ValueError("Expand the sparse checkout before transfer.")
+    if any(row[:1].islower() for row in flags):
+        raise ValueError("Clear assume-unchanged on tracked files before transfer (git update-index --no-assume-unchanged).")
+    tracked = git(repo, "ls-files", "--cached", "-z")
+    attributes = git(repo, "check-attr", "-z", "--stdin", "filter", input_bytes=tracked).split(b"\0")
+    if any(value not in (b"unspecified", b"unset") for value in attributes[2::3]):
+        raise ValueError("Git LFS and other checkout filters require separate transfer of their file contents.")
     if any(row.startswith(b"160000 ") for row in git(repo, "ls-files", "--stage", "-z").split(b"\0")):
         raise ValueError("Transfer of Git submodules is not supported.")
     if git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
@@ -81,7 +92,7 @@ def export(repo, agent, identifier, transcript, cwd, output):
     if output.resolve().is_relative_to(repo):
         raise ValueError("Save the transfer outside the worktree.")
     initial = snapshot(repo)
-    head, branch, staged, working, paths = initial
+    head, branch, staged, working, paths, intent = initial
     origin = git(repo, "remote", "get-url", "origin", check=False).decode().strip()
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", origin)
     origin = "https://github.com/" + match[1] + ".git" if match else ""
@@ -91,7 +102,8 @@ def export(repo, agent, identifier, transcript, cwd, output):
     upstream_sha = git(repo, "rev-parse", "--verify", upstream, check=False).decode().strip() if upstream else ""
     meta = dict(version=1, agent=agent, session=identifier, project=repo.name, head=head, branch=branch,
                 origin=origin, upstream=upstream, upstream_sha=upstream_sha,
-                cwd=cwd.relative_to(repo).as_posix(), executables=[
+                object_format=git(repo, "rev-parse", "--show-object-format").decode().strip(),
+                cwd=cwd.relative_to(repo).as_posix(), intent=intent, executables=[
                     name for name in paths if os.name != "nt" and (repo / name).stat().st_mode & 0o111])
     # Keep partial files away from the user-chosen output. Reserve the final name without replacing anything.
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -113,7 +125,7 @@ def export(repo, agent, identifier, transcript, cwd, output):
             fingerprints = {}
             for name in paths:
                 file = repo / name
-                if file.is_symlink() or not file.is_file() or file.resolve().parent != file.parent.resolve():
+                if file.is_symlink() or not file.is_file() or file.resolve() != file:
                     raise ValueError("Unsupported untracked file: " + name)
                 fingerprints[name] = (file.stat().st_size, file.stat().st_mtime_ns)
                 z.write(file, "untracked/" + name)

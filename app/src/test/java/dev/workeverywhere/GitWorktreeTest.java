@@ -21,8 +21,8 @@ public class GitWorktreeTest {
         Files.write(file.toPath(),"working\n".getBytes(StandardCharsets.UTF_8));
         List<GitWorktree.Change> changes = git.changes();
         assertEquals(2, changes.size());
-        assertEquals("Staged",changes.get(0).group);
-        assertEquals("Unstaged",changes.get(1).group);
+        assertEquals(GitWorktree.Group.STAGED,changes.get(0).group);
+        assertEquals(GitWorktree.Group.UNSTAGED,changes.get(1).group);
         assertTrue(git.diff(changes.get(0)).contains("+staged"));
         assertTrue(git.diff(changes.get(1)).contains("+working"));
         assertEquals("MM with spaces.txt\0",git.command("status","--porcelain=v1","-z").output);

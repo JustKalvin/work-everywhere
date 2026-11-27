@@ -34,7 +34,7 @@ public class GitActivity extends Activity {
             historical=state.getBoolean("history");
             page=state.getInt("page");
             commit=state.getString("commit");
-            if(state.containsKey("path")) file=new GitWorktree.Change(state.getString("group"),state.getString("kind"),state.getString("path"),state.getString("from"));
+            if(state.containsKey("path")) file=new GitWorktree.Change(GitWorktree.Group.valueOf(state.getString("group")),state.getString("kind"),state.getString("path"),state.getString("from"));
         }
         style=new ChatStyle(this);
         LinearLayout screen=new LinearLayout(this);
@@ -150,7 +150,7 @@ public class GitActivity extends Activity {
         out.putBoolean("history",historical); out.putInt("page",page); out.putString("commit",commit);
         if(file!=null) {
             out.putString("path",file.path); out.putString("kind",file.kind);
-            out.putString("from",file.from); out.putString("group",file.group);
+            out.putString("from",file.from); out.putString("group",file.group.name());
         }
     }
     @Override protected void onDestroy() { generation++; worker.shutdownNow(); super.onDestroy(); }

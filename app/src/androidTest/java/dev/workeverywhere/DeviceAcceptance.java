@@ -3,6 +3,11 @@ package dev.workeverywhere;
 import android.app.*;
 import android.content.*;
 import android.content.res.Configuration;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -10,6 +15,7 @@ import android.view.*;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalSessionClient;
 import org.json.*;
 import java.io.*;
 import java.net.*;
@@ -32,18 +38,50 @@ public class DeviceAcceptance extends Instrumentation {
             Configuration cfg=ctx.getResources().getConfiguration();
             report.putString("device",Build.MODEL+" · Android "+Build.VERSION.RELEASE+" · "+Build.SUPPORTED_ABIS[0]);
             report.putString("viewport",cfg.screenWidthDp+"x"+cfg.screenHeightDp+"dp");
-            ConsoleActivity ui=(ConsoleActivity)startActivitySync(new Intent(ctx,ConsoleActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            try {
-                for(int i=0;i<1800 && (ui.service==null || !ui.service.ready);i++) SystemClock.sleep(100);
-                require(ui.service!=null && ui.service.ready,"runtime");
-                exerciseLayout(ui);
-                if(!"layout".equals(args.getString("scenario"))) {
-                    RuntimeFiles runtime=ui.service.runtime;
-                    scratch=Files.createTempDirectory(ctx.getCacheDir().toPath(),"we-accept-").toFile();
-                    runtimeStatus(runtime,scratch);
-                    for(AgentSection agent:AgentSection.values()) exerciseTransfer(runtime,scratch,agent);
+            String scenario=args.getString("scenario","");
+            if(!scenario.equals("runtime") && !scenario.equals("locked")) {
+                progress("layout");
+                ActivityMonitor monitor=addMonitor(ConsoleActivity.class.getName(),null,false);
+                launch("");
+                ConsoleActivity ui=(ConsoleActivity)monitor.waitForActivityWithTimeout(20000);
+                removeMonitor(monitor);
+                require(ui!=null,"launcher did not open");
+                try {
+                    runOnMainSync(() -> ui.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
+                    for(int i=0;i<1800 && (ui.service==null || !ui.service.ready);i++) SystemClock.sleep(100);
+                    require(ui.service!=null && ui.service.ready,"runtime");
+                    if(scenario.equals("tablet")) {
+                        tablet(ui,1600,2560); tablet(ui,2560,1600);
+                    } else exerciseLayout(ui,"");
+                } finally { runOnMainSync(ui::finish); }
+            }
+            if(!scenario.equals("layout") && !scenario.equals("tablet")) {
+                RuntimeFiles runtime=new RuntimeFiles(ctx);
+                runtime.install(); runtime.installClaude(); runtime.updateClaudeDns();
+                scratch=Files.createTempDirectory(ctx.getCacheDir().toPath(),"we-accept-").toFile();
+                progress("account status");
+                runtimeStatus(runtime,scratch);
+                if(scenario.equals("locked") && !isLocked(ctx)) {
+                    require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN),"screen lock unavailable");
+                    for(int i=0;i<100 && !isLocked(ctx);i++) SystemClock.sleep(100);
+                    require(isLocked(ctx),"screen did not lock");
                 }
-            } finally { runOnMainSync(ui::finish); }
+                boolean complete=true;
+                for(AgentSection agent:AgentSection.values()) {
+                    progress("resume "+agent.title);
+                    boolean locked=isLocked(ctx);
+                    try {
+                        exerciseTransfer(runtime,scratch,agent);
+                        boolean stayedLocked=locked && isLocked(ctx);
+                        report.putString(agent.mode+"-screen-locked",String.valueOf(stayedLocked));
+                        if(scenario.equals("locked")) require(stayedLocked,"screen unlocked during scenario");
+                    } catch(Exception e) {
+                        report.putString(agent.mode+"-failure",e.getClass().getSimpleName()+": "+e.getMessage()); complete=false;
+                    }
+                }
+                require(complete,"resume scenario");
+            }
             status=Activity.RESULT_OK;
         } catch(Throwable e) {
             report.putString("failure",e.getClass().getSimpleName()+": "+e.getMessage());
@@ -52,11 +90,48 @@ public class DeviceAcceptance extends Instrumentation {
             finish(status,report);
         }
     }
+    private void progress(String text) { Bundle status=new Bundle(); status.putString("stage",text); sendStatus(1,status); }
+    private void launch(String flags) throws IOException {
+        try(InputStream input=new android.os.ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation().executeShellCommand(
+                "am start "+flags+" -n com.termux/dev.workeverywhere.ConsoleActivity"))) {
+            byte[] block=new byte[512]; while(input.read(block)!=-1) { }
+        }
+    }
+    private boolean isLocked(Context ctx) {
+        return !ctx.getSystemService(android.os.PowerManager.class).isInteractive() && ctx.getSystemService(KeyguardManager.class).isDeviceLocked();
+    }
     private static void require(boolean ok,String stage) throws IOException { if(!ok) throw new IOException(stage); }
-    private void exerciseLayout(ConsoleActivity ui) throws Exception {
+    private void tablet(ConsoleActivity host,int width,int height) throws Exception {
+        String name="tablet-"+width+"x"+height;
+        try(ImageReader surface=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)) {
+            surface.setOnImageAvailableListener(reader -> {
+                try(Image frame=reader.acquireLatestImage()) { }
+            },new android.os.Handler(android.os.Looper.getMainLooper()));
+            VirtualDisplay display=host.getSystemService(DisplayManager.class).createVirtualDisplay(name,width,height,320,
+                surface.getSurface(),DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
+            require(display!=null,"virtual display");
+            try {
+                ActivityMonitor monitor=addMonitor(ConsoleActivity.class.getName(),null,false);
+                int id=display.getDisplay().getDisplayId();
+                launch("--display "+id+" -f 0x18000000");
+                ConsoleActivity ui=(ConsoleActivity)monitor.waitForActivityWithTimeout(15000);
+                removeMonitor(monitor); require(ui!=null,"tablet activity");
+                try {
+                    require(ui.getWindowManager().getDefaultDisplay().getDisplayId()==id,"tablet display routing");
+                    for(int i=0;i<200 && ui.service==null;i++) SystemClock.sleep(100);
+                    require(ui.service!=null,"tablet service");
+                    exerciseLayout(ui,name+"-");
+                } finally { runOnMainSync(ui::finish); }
+            } finally { display.release(); }
+        }
+    }
+    private void exerciseLayout(ConsoleActivity ui,String prefix) throws Exception {
+        Configuration config=ui.getResources().getConfiguration();
+        report.putString(prefix+"viewport",config.screenWidthDp+"x"+config.screenHeightDp+"dp");
         for(AgentSection agent:AgentSection.values()) {
             runOnMainSync(() -> ((Button)ui.picker.getChildAt(agent.ordinal())).performClick());
             waitForIdleSync();
+            for(int i=0;i<100 && !ui.importSession.isShown();i++) SystemClock.sleep(50);
             require(ui.importSession.isShown() && ui.importSession.isEnabled(),"import button");
             final int[] id={0};
             runOnMainSync(() -> id[0]=ui.service.open("diagnostics",ui.service.runtime.projects,"",agent));
@@ -70,10 +145,38 @@ public class DeviceAcceptance extends Instrumentation {
                 TerminalSession shell=ui.service.sessions.get(id[0]);
                 for(int i=0;i<1800 && shell.isRunning();i++) SystemClock.sleep(100);
                 require(shell.getExitStatus()==0,"native diagnostics "+agent.title);
-                report.putString("layout-"+agent.mode,ui.terminal.getWidth()+"x"+ui.terminal.getHeight()+"px · PTY + IME");
+                report.putString(prefix+"layout-"+agent.mode,ui.terminal.getWidth()+"x"+ui.terminal.getHeight()+"px · PTY + IME");
             } finally {
                 runOnMainSync(() -> { ui.onBackPressed(); ui.onBackPressed(); ui.service.removeSession(id[0]); });
             }
+        }
+        typeIntoPty(ui);
+        report.putString(prefix+"keyboard","text received by Bash through Android InputConnection");
+    }
+    private void typeIntoPty(ConsoleActivity ui) throws Exception {
+        File output=File.createTempFile("we-keyboard-",".txt",ui.getCacheDir());
+        int id=-42;
+        SessionService svc=ui.service;
+        require(!svc.sessions.containsKey(id),"test session in use");
+        String bash=svc.runtime.prefix+"/bin/bash";
+        TerminalSessionClient callbacks=(TerminalSessionClient)java.lang.reflect.Proxy.newProxyInstance(
+            TerminalSessionClient.class.getClassLoader(),new Class<?>[]{TerminalSessionClient.class},(proxy,method,args) -> null);
+        try {
+            runOnMainSync(() -> {
+                TerminalSession shell=new TerminalSession(bash,ui.getCacheDir().getPath(),
+                    new String[]{"bash","-c","IFS= read -r line && printf %s \"$line\" > \"$1\"","keyboard",output.getPath()},
+                    svc.runtime.environment(),80,callbacks);
+                svc.sessions.put(id,shell); svc.folders.put(id,ui.getCacheDir());
+                svc.modes.put(id,"diagnostics"); svc.owners.put(id,AgentSection.CODEX);
+                shell.updateSize(80,24,8,16);
+                ui.onNewIntent(new Intent().putExtra(SessionService.SESSION,id));
+                ui.terminal.onCreateInputConnection(new EditorInfo()).commitText("keyboard-/$\n",1);
+            });
+            for(int i=0;i<100 && output.length()==0;i++) SystemClock.sleep(50);
+            require(new String(Files.readAllBytes(output.toPath()),StandardCharsets.UTF_8).equals("keyboard-/$"),"IME text did not reach PTY");
+        } finally {
+            runOnMainSync(() -> { ui.onBackPressed(); ui.onBackPressed(); svc.removeSession(id); });
+            Files.deleteIfExists(output.toPath());
         }
     }
     private static ProcessBuilder cli(RuntimeFiles r,File cwd,String... argv) {

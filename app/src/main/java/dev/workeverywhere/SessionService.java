@@ -220,7 +220,7 @@ public class SessionService extends Service {
         new Thread(() -> {
             try(InputStream source=getContentResolver().openInputStream(uri)) {
                 if(source==null) throw new IOException("Paket tidak dapat dibaca.");
-                SessionTransfer transfer=new SessionTransfer(runtime.home,new File(runtime.prefix,"bin/git").getPath(),runtime.environment());
+                SessionTransfer transfer=new SessionTransfer(runtime.home,getCacheDir(),new File(runtime.prefix,"bin/git").getPath(),runtime.environment());
                 SessionTransfer.Imported result=transfer.restore(source,owner);
                 main.post(() -> {
                     importing.remove(owner); importStatus.remove(owner);

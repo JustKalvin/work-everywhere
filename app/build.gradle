@@ -27,8 +27,8 @@ android {
     testOptions.unitTests.includeAndroidResources = true
     if (providers.gradleProperty('transferFixtures').present) {
         sourceSets.androidTest.assets.srcDir(rootProject.file(providers.gradleProperty('transferFixtures').get()))
+        testBuildType 'release'
     }
-    testBuildType 'release'
     packaging.jniLibs.useLegacyPackaging = true
     // Private sideload only. These ARM64 CLI programs execute from app-private storage.
     lint.disable += 'ExpiredTargetSdkVersion'
