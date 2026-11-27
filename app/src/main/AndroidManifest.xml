@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -20,6 +22,8 @@
         <activity android:name="dev.workeverywhere.PhoneFolderActivity" android:exported="false"/>
         <activity android:name="dev.workeverywhere.AgentFolderActivity" android:exported="false"/>
         <activity android:name="dev.workeverywhere.GitActivity" android:exported="false"/>
+        <activity android:name="dev.workeverywhere.CleanerActivity" android:exported="false"/>
+        <activity android:name="dev.workeverywhere.PairLaptopActivity" android:exported="false"/>
         <service android:name="dev.workeverywhere.SessionService" android:exported="false"/>
     </application>
 </manifest>

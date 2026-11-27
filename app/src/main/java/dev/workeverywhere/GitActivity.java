@@ -43,11 +43,11 @@ public class GitActivity extends Activity {
         screen.setBackgroundColor(style.bg);
         LinearLayout top=new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(style.button("Kembali",false,v -> onBackPressed()));
+        top.addView(style.button("Back",false,v -> onBackPressed()));
         heading=style.text(20,style.ink);
         heading.setPadding(style.dp(12),0,0,0);
         top.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        top.addView(style.button("Muat ulang",false,v -> load()));
+        top.addView(style.button("Refresh",false,v -> load()));
         screen.addView(top);
         location=style.text(14,style.muted);
         location.setPadding(0,style.dp(8),0,style.dp(8));
@@ -66,8 +66,8 @@ public class GitActivity extends Activity {
         diff.setTextIsSelectable(true); preview.addView(diff);
         screen.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout paging=new LinearLayout(this);
-        previous=style.button("Lebih baru",false,v -> { page--; load(); });
-        next=style.button("Lebih lama",false,v -> { page++; load(); });
+        previous=style.button("Newer",false,v -> { page--; load(); });
+        next=style.button("Older",false,v -> { page++; load(); });
         paging.addView(previous); paging.addView(next); screen.addView(paging);
         setContentView(screen);
         load();
@@ -85,7 +85,7 @@ public class GitActivity extends Activity {
         history.setEnabled(!timeline || chosen!=null || revision!=null);
         previous.setVisibility(View.GONE); next.setVisibility(View.GONE);
         list.setVisibility(View.GONE); preview.setVisibility(View.GONE);
-        summary.setText("Memuat…");
+        summary.setText("Loading…");
         worker.execute(() -> {
             try {
                 GitWorktree repo=git.root();
@@ -101,7 +101,7 @@ public class GitActivity extends Activity {
                     List<GitWorktree.Commit> commits=repo.history(offset*GitWorktree.PAGE_SIZE);
                     String tracking=repo.upstream();
                     display(request,branch,() -> {
-                        summary.setText(commits.isEmpty() ? "Tidak ada commit di halaman ini." : tracking+"  ·  berdasarkan fetch terakhir");
+                        summary.setText(commits.isEmpty() ? "No commits on this page." : tracking+"  ·  as of the last fetch");
                         rows(commits,index -> { commit=commits.get(index).id; load(); });
                         previous.setVisibility(offset>0 ? View.VISIBLE : View.GONE);
                         next.setVisibility(commits.size()==GitWorktree.PAGE_SIZE ? View.VISIBLE : View.GONE);
@@ -111,7 +111,7 @@ public class GitActivity extends Activity {
                     List<String> labels=new ArrayList<>();
                     for(GitWorktree.Change entry:entries) labels.add((revision==null ? entry.group+"  ·  " : "")+entry);
                     display(request,branch,() -> {
-                        summary.setText(entries.isEmpty() ? (revision==null ? "Folder kerja bersih." : "Commit tanpa perubahan file.") : "Pilih file untuk melihat diff.");
+                        summary.setText(entries.isEmpty() ? (revision==null ? "Working tree clean." : "No files changed in this commit.") : "Select a file to view its diff.");
                         rows(labels,index -> { file=entries.get(index); load(); });
                     });
                 }

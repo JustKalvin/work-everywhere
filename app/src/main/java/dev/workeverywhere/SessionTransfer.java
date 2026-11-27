@@ -14,16 +14,18 @@ import java.util.zip.*;
 /** Restores only into a new private worktree. Replaying the same package preserves phone edits. */
 final class SessionTransfer {
     static final class Imported {
-        final File folder,transcript;
-        final String id;
-        Imported(File folder,File transcript,String id) { this.folder=folder; this.transcript=transcript; this.id=id; }
+        final File folder,transcript,root;
+        final String id,hash;
+        Imported(File folder,File transcript,String id,File root,String hash) {
+            this.folder=folder; this.transcript=transcript; this.id=id; this.root=root; this.hash=hash;
+        }
     }
     private final File home;
     private final File stagingRoot;
     private final String executable;
     private final String[] environment;
     private static final Set<String> ENTRIES=new HashSet<>(Arrays.asList("manifest.json","history.bundle","staged.patch","working.patch","thread.jsonl"));
-    private static final Object RESTORE_LOCK=new Object();
+    static final Object RESTORE_LOCK=new Object();
     SessionTransfer(File home,String executable,String[] environment) {
         this(home,home,executable,environment);
     }
@@ -31,12 +33,12 @@ final class SessionTransfer {
         this.home=home; this.stagingRoot=stagingRoot; this.executable=executable; this.environment=environment;
     }
     private static File child(File base,String name) throws IOException {
-        if(name.isEmpty() || name.contains("\\") || name.contains(":") || name.indexOf(0)>=0) throw new IOException("Path transfer tidak valid.");
+        if(name.isEmpty() || name.contains("\\") || name.contains(":") || name.indexOf(0)>=0) throw new IOException("Path in transfer archive is invalid.");
         for(String part:name.split("/",-1))
             if(part.isEmpty() || part.equals(".") || part.equals("..") || part.equalsIgnoreCase(".git"))
-                throw new IOException("Path transfer tidak valid.");
+                throw new IOException("Path in transfer archive is invalid.");
         File file=new File(base,name);
-        if(!file.getCanonicalFile().equals(file.getAbsoluteFile())) throw new IOException("Path transfer melewati tautan.");
+        if(!file.getCanonicalFile().equals(file.getAbsoluteFile())) throw new IOException("Path in transfer archive crosses a symbolic link.");
         return file;
     }
     private static void mkdir(File dir) throws IOException { Files.createDirectories(dir.toPath()); }
@@ -51,14 +53,14 @@ final class SessionTransfer {
             for(ZipEntry entry;(entry=zip.getNextEntry())!=null;) {
                 String name=entry.getName();
                 if(++count>150000 || entry.isDirectory() || !(ENTRIES.contains(name)||name.startsWith("untracked/")))
-                    throw new IOException("Isi paket transfer tidak dikenali.");
+                    throw new IOException("Unrecognized transfer archive entry.");
                 File dest=child(stage,name);
                 mkdir(dest.getParentFile());
                 try(OutputStream out=Files.newOutputStream(dest.toPath(),StandardOpenOption.CREATE_NEW)) {
                     long size=0;
                     for(int n;(n=zip.read(buf))!=-1;) {
                         total+=n; size+=n;
-                        if(total>available || (name.equals("manifest.json") && size>(1<<20))) throw new IOException("Ukuran paket melebihi batas atau ruang kosong.");
+                        if(total>available || (name.equals("manifest.json") && size>(1<<20))) throw new IOException("The archive exceeds the size limit or available storage.");
                         out.write(buf,0,n);
                     }
                 }
@@ -80,7 +82,7 @@ final class SessionTransfer {
                 FileLock lock=channel.lock()) {
                 // Under the process-wide file lock, previous transaction directories belong to interrupted imports.
                 File[] interrupted=transfers.listFiles((dir,name) -> name.matches("txn-[0-9]+"));
-                if(interrupted==null) throw new IOException("Cache transfer tidak dapat dibuka.");
+                if(interrupted==null) throw new IOException("Could not open the transfer cache.");
                 for(File abandoned:interrupted) discardStage(abandoned);
                 File stage=Files.createTempDirectory(transfers.toPath(),"txn-").toFile();
                 try { return restoreInStage(source,owner,privateHome,stage); }
@@ -92,9 +94,9 @@ final class SessionTransfer {
         String hash=unpack(source,stage);
         JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
         if(meta.getInt("version")!=1 || !meta.getString("agent").equals(owner==AgentSection.CLAUDE ? "claude" : "codex"))
-            throw new IOException("Pilih paket untuk "+owner.title+".");
+            throw new IOException("Choose a session archive for "+owner.title+".");
         String id=meta.getString("session");
-        if(!UUID.fromString(id).toString().equals(id)) throw new IOException("ID sesi tidak valid.");
+        if(!UUID.fromString(id).toString().equals(id)) throw new IOException("Invalid session ID.");
         String project=meta.getString("project").replaceAll("[^a-zA-Z0-9_-]","-");
         if(project.length()>48) project=project.substring(0,48);
         File projects=child(privateHome,"projects"); mkdir(projects);
@@ -109,12 +111,12 @@ final class SessionTransfer {
         File marker=new File(dest,".git/work-everywhere-transfer");
         if(dest.exists()) {
             if(!marker.isFile() || !hash.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8)))
-                throw new IOException("Folder tujuan sudah dipakai oleh transfer lain.");
+                throw new IOException("Another transfer already uses this destination folder.");
         } else {
-            if(existingLog(privateHome,owner,id)) throw new IOException("Sesi ini sudah ada di perangkat.");
+            if(existingLog(privateHome,owner,id)) throw new IOException("This session already exists on this device.");
             File repo=new File(stage,"repo"); mkdir(repo);
             restoreRepo(meta,stage,repo);
-            if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("Folder asal sesi tidak ada dalam repo hasil transfer.");
+            if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("The original session folder is missing from the restored repository.");
             Files.write(new File(repo,".git/work-everywhere-transfer").toPath(),hash.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
             Files.move(repo.toPath(),dest.toPath());
         }
@@ -122,7 +124,7 @@ final class SessionTransfer {
             mkdir(transcript.getParentFile());
             Files.move(prepared.toPath(),transcript.toPath());
         }
-        return new Imported(cwd,transcript,id);
+        return new Imported(cwd,transcript,id,dest,hash);
     }
     private static void discardStage(File stage) throws IOException {
         // A generated transaction directory under the private transfer cache. Never follow links.
@@ -155,7 +157,7 @@ final class SessionTransfer {
             for(int b;;) {
                 b=in.read();
                 if(b!=-1 && b!='\n') {
-                    if(line.size()>=16*1024*1024) throw new IOException("Baris riwayat terlalu besar.");
+                    if(line.size()>=16*1024*1024) throw new IOException("A conversation history entry is too large.");
                     line.write(b); continue;
                 }
                 if(line.size()>0) {
@@ -163,9 +165,9 @@ final class SessionTransfer {
                     if(owner==AgentSection.CODEX) {
                         JSONObject payload=row.optJSONObject("payload");
                         if("session_meta".equals(row.optString("type"))) {
-                            if(payload==null || !id.equals(payload.optString("id"))) throw new IOException("ID riwayat Codex tidak cocok.");
+                            if(payload==null || !id.equals(payload.optString("id"))) throw new IOException("The Codex conversation ID does not match.");
                             String timestamp=payload.optString("timestamp",row.optString("timestamp"));
-                            if(timestamp.length()<10 || !timestamp.substring(0,10).matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new IOException("Tanggal riwayat Codex tidak valid.");
+                            if(timestamp.length()<10 || !timestamp.substring(0,10).matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) throw new IOException("Invalid Codex conversation date.");
                             date=timestamp.substring(0,10); found=true; payload.put("cwd",cwd.getPath());
                             if(payload.has("runtime_workspace_roots")) payload.put("runtime_workspace_roots",new JSONArray().put(cwd.getPath()));
                         } else if("turn_context".equals(row.optString("type")) && payload!=null) payload.put("cwd",cwd.getPath());
@@ -177,14 +179,14 @@ final class SessionTransfer {
                 if(b==-1) break;
             }
         }
-        if(!found) throw new IOException("Riwayat tidak memuat sesi yang dipilih.");
+        if(!found) throw new IOException("The conversation history does not contain the selected session.");
         return date;
     }
     private void restoreRepo(JSONObject meta,File stage,File repo) throws Exception {
         GitWorktree git=new GitWorktree(repo,executable,environment);
         String branch=meta.getString("branch"), head=meta.getString("head");
         String format=meta.optString("object_format","sha1");
-        if(!format.equals("sha1") && !format.equals("sha256")) throw new IOException("Format objek Git tidak didukung.");
+        if(!format.equals("sha1") && !format.equals("sha256")) throw new IOException("Unsupported Git object format.");
         git.command("init","--quiet","--object-format="+format);
         if(!branch.isEmpty()) {
             git.command("check-ref-format","--branch",branch);
@@ -192,14 +194,14 @@ final class SessionTransfer {
         }
         File bundle=new File(stage,"history.bundle");
         if(!head.isEmpty()) {
-            if(!head.matches(format.equals("sha1") ? "[a-f0-9]{40}" : "[a-f0-9]{64}")) throw new IOException("Commit asal tidak valid.");
+            if(!head.matches(format.equals("sha1") ? "[a-f0-9]{40}" : "[a-f0-9]{64}")) throw new IOException("Invalid source commit.");
             git.command("-c","fetch.fsckObjects=true","fetch","--no-tags","--",bundle.getPath(),"HEAD");
-            if(!head.equals(git.command("rev-parse","FETCH_HEAD").output.trim())) throw new IOException("HEAD berbeda dari manifest.");
+            if(!head.equals(git.command("rev-parse","FETCH_HEAD").output.trim())) throw new IOException("HEAD does not match the manifest.");
             if(branch.isEmpty()) git.command("update-ref","--no-deref","HEAD",head);
             git.command("reset","--hard",head);
         }
         File staged=new File(stage,"staged.patch"), working=new File(stage,"working.patch");
-        if(!staged.isFile() || !working.isFile()) throw new IOException("Patch transfer tidak lengkap.");
+        if(!staged.isFile() || !working.isFile()) throw new IOException("The transfer archive is missing a patch.");
         if(staged.length()>0) git.command("apply","--index","--binary","--whitespace=nowarn","--",staged.getPath());
         if(working.length()>0) git.command("apply","--binary","--whitespace=nowarn","--",working.getPath());
         JSONArray intent=meta.optJSONArray("intent");
@@ -220,18 +222,18 @@ final class SessionTransfer {
         if(executables!=null) for(int i=0;i<executables.length();i++) {
             String name=executables.getString(i);
             if(!child(extras,name).isFile() || !child(repo,name).setExecutable(true,true))
-                throw new IOException("Mode executable tidak dapat dipulihkan.");
+                throw new IOException("Could not restore executable permissions.");
         }
         String origin=meta.optString("origin"), upstream=meta.optString("upstream"), sha=meta.optString("upstream_sha");
         if(!origin.isEmpty()) {
-            if(!origin.matches("https://github\\.com/[\\w.-]+/[\\w.-]+\\.git")) throw new IOException("Remote GitHub tidak valid.");
+            if(!origin.matches("https://github\\.com/[\\w.-]+/[\\w.-]+\\.git")) throw new IOException("Invalid GitHub remote.");
             git.command("remote","add","origin",origin);
             if(!upstream.isEmpty() && !branch.isEmpty()) {
-                if(!upstream.startsWith("refs/remotes/origin/")) throw new IOException("Upstream tidak valid.");
+                if(!upstream.startsWith("refs/remotes/origin/")) throw new IOException("Invalid upstream.");
                 git.command("check-ref-format",upstream);
                 if(!sha.isEmpty()) {
                     git.command("fetch","--no-tags","--",bundle.getPath(),upstream+":"+upstream);
-                    if(!sha.equals(git.command("rev-parse","--verify",upstream).output.trim())) throw new IOException("Commit upstream berbeda.");
+                    if(!sha.equals(git.command("rev-parse","--verify",upstream).output.trim())) throw new IOException("Upstream commit does not match.");
                 }
                 git.command("config","branch."+branch+".remote","origin");
                 git.command("config","branch."+branch+".merge","refs/heads/"+upstream.substring("refs/remotes/origin/".length()));

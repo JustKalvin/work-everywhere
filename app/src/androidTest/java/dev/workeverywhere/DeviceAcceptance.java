@@ -13,7 +13,6 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
-import android.widget.Button;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import org.json.*;
@@ -39,6 +38,19 @@ public class DeviceAcceptance extends Instrumentation {
             report.putString("device",Build.MODEL+" · Android "+Build.VERSION.RELEASE+" · "+Build.SUPPORTED_ABIS[0]);
             report.putString("viewport",cfg.screenWidthDp+"x"+cfg.screenHeightDp+"dp");
             String scenario=args.getString("scenario","");
+            if (scenario.equals("wifi")) {
+                scratch=Files.createTempDirectory(ctx.getCacheDir().toPath(),"wifi-proof-").toFile();
+                WifiAcceptance.run(ctx,scratch,args.getString("png"));
+                report.putString("wifi","Verified QR, certificate pin, pairing, ZIP in both directions and return receipt.");
+                status=Activity.RESULT_OK;
+                return;
+            }
+            if (scenario.equals("phone-skills")) {
+                RuntimeFiles runtime = new RuntimeFiles(ctx);
+                for (AgentSection agent : AgentSection.values()) verifyPhoneSkill(runtime, agent);
+                status = Activity.RESULT_OK;
+                return;
+            }
             if(!scenario.equals("runtime") && !scenario.equals("locked")) {
                 progress("layout");
                 ActivityMonitor monitor=addMonitor(ConsoleActivity.class.getName(),null,false);
@@ -129,7 +141,7 @@ public class DeviceAcceptance extends Instrumentation {
         Configuration config=ui.getResources().getConfiguration();
         report.putString(prefix+"viewport",config.screenWidthDp+"x"+config.screenHeightDp+"dp");
         for(AgentSection agent:AgentSection.values()) {
-            runOnMainSync(() -> ((Button)ui.picker.getChildAt(agent.ordinal())).performClick());
+            runOnMainSync(() -> ui.mainMenu.agents.getChildAt(agent.ordinal()).performClick());
             waitForIdleSync();
             for(int i=0;i<100 && !ui.importSession.isShown();i++) SystemClock.sleep(50);
             require(ui.importSession.isShown() && ui.importSession.isEnabled(),"import button "+agent.title
@@ -188,6 +200,51 @@ public class DeviceAcceptance extends Instrumentation {
             p.environment().put(kv.substring(0,i),kv.substring(i+1));
         }
         return p;
+    }
+
+    private void verifyPhoneSkill(RuntimeFiles runtime, AgentSection agent) throws Exception {
+        String name = "move-session-to-laptop";
+        File skill = new File(runtime.home, agent.folder + "/skills/" + name);
+        require(new File(skill, "SKILL.md").isFile() && new File(skill, "scripts/export-phone.sh").isFile(), agent.title + " skill files");
+        String bin = runtime.prefix + "/bin/";
+        boolean codex = agent == AgentSection.CODEX;
+        ProcessBuilder builder = codex ? runtime.appServer(runtime.projects) : cli(runtime, runtime.projects, bin + "bash", bin + "claude",
+            "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence");
+        Process child = builder.redirectError(new File("/dev/null")).start();
+        java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            boolean listed = reader.submit(() -> {
+                try (BufferedReader lines = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
+                     PrintWriter writer = new PrintWriter(child.getOutputStream(), true)) {
+                    writer.println(codex ? "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"phone-skill-check\",\"version\":\"1\"}}}"
+                        : "{\"type\":\"control_request\",\"request_id\":\"check\",\"request\":{\"subtype\":\"initialize\"}}");
+                    for (String line; (line = lines.readLine()) != null;) {
+                        JSONObject msg = new JSONObject(line);
+                        if (codex && msg.optInt("id") == 1) {
+                            writer.println("{\"method\":\"initialized\",\"params\":{}}");
+                            writer.println("{\"id\":2,\"method\":\"skills/list\",\"params\":{}}");
+                        } else if (codex && msg.optInt("id") == 2) {
+                            JSONArray groups = msg.getJSONObject("result").getJSONArray("data");
+                            for (int i = 0; i < groups.length(); i++) {
+                                JSONArray skills = groups.getJSONObject(i).getJSONArray("skills");
+                                for (int j = 0; j < skills.length(); j++) if (name.equals(skills.getJSONObject(j).optString("name"))) return true;
+                            }
+                            return false;
+                        } else if (!codex && "control_response".equals(msg.optString("type"))) {
+                            JSONArray commands = msg.getJSONObject("response").getJSONObject("response").getJSONArray("commands");
+                            for (int i = 0; i < commands.length(); i++) if (name.equals(commands.getJSONObject(i).optString("name"))) return true;
+                            return false;
+                        }
+                    }
+                    return false;
+                }
+            }).get(60, TimeUnit.SECONDS);
+            require(listed, agent.title + " did not list the phone skill");
+            report.putString(agent.mode + "-skill", name + " discovered by the native CLI");
+        } finally {
+            child.destroyForcibly();
+            reader.shutdownNow();
+        }
     }
     private static int execute(ProcessBuilder pb,File log,int seconds) throws Exception {
         Process child=pb.redirectErrorStream(true).redirectOutput(log).start();

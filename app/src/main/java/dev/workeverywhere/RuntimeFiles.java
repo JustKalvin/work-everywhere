@@ -51,6 +51,45 @@ final class RuntimeFiles {
         installInstructions(new File(codex, "AGENTS.md"));
         for (String name : new String[]{"session.sh", "work-browser", "work-notify"})
             installAsset(name, new File(prefix, "bin/" + name), true);
+        installPhoneSkill();
+    }
+
+    void installPhoneSkill() throws IOException {
+        String skill = "move-session-to-laptop";
+        File bundled = new File(prefix, "share/work-everywhere/skills/" + skill);
+        directory(new File(bundled, "scripts"));
+        String[] names = {"scripts/export-phone.sh", "SKILL.md"};
+        String[] kitHashes = {"6aa1674e8a402dc501e39bfe1e828262b3d535c3632b4c30bbfac2f0eb50eeab",
+                              "97374e4b91b1283f12f308ee923da0f46ee301c3431468a54179afe92dc3007b"};
+        for (String name : names) writeSkillFile(skill + "/" + name, new File(bundled, name));
+        for (String location : new String[]{".codex/skills", ".claude/skills"}) {
+            File skills = new File(home, location);
+            directory(skills);
+            File entry = new File(skills, skill);
+            if (!Files.exists(entry.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Files.createSymbolicLink(entry.toPath(), bundled.toPath());
+            } else if (!Files.isSymbolicLink(entry.toPath()) && entry.isDirectory()) {
+                // Upgrade only the exact, unmodified USB kit shipped before skills were bundled.
+                for (int i = 0; i < names.length; i++) {
+                    File file = new File(entry.getCanonicalFile(), names[i]);
+                    if (file.isFile() && file.length() < 16384 && file.equals(file.getCanonicalFile())
+                        && kitHashes[i].equals(CleanerSources.fingerprint(Files.newInputStream(file.toPath()))))
+                        writeSkillFile(skill + "/" + names[i], file);
+                }
+            }
+        }
+    }
+
+    private void writeSkillFile(String source, File file) throws IOException {
+        AtomicFile asset = new AtomicFile(file);
+        try (InputStream in = context.getAssets().open(source)) {
+            FileOutputStream out = asset.startWrite();
+            try {
+                byte[] buffer = new byte[8192];
+                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                asset.finishWrite(out);
+            } catch (IOException e) { asset.failWrite(out); throw e; }
+        }
     }
 
     void installClaude() throws Exception {

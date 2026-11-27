@@ -1,6 +1,12 @@
 #!/system/bin/sh
-# Codex passes a turn payload as argv. Persist only the event, never the payload.
+# Only the session identifier and the event leave the hook.
 case "$1" in
-    working|approval) printf '%s\n' "$1" > "$WORK_EVENT_FILE" ;;
+    session|working)
+        case "${CLAUDE_CODE_SESSION_ID:-}" in
+            ????????-????-????-????-????????????)
+                printf '%s\n%s\n' "$CLAUDE_CODE_SESSION_ID" "$PWD" > "$WORK_EVENT_FILE.thread" ;;
+        esac
+        if [ "$1" = working ]; then printf 'working\n' > "$WORK_EVENT_FILE"; fi ;;
+    approval|question) printf '%s\n' "$1" > "$WORK_EVENT_FILE" ;;
     *) printf 'done\n' > "$WORK_EVENT_FILE" ;;
 esac

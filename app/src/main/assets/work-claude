@@ -6,7 +6,7 @@ binary="$support/$version/claude"
 checksum=827b08bda7ed682685ee770e0e61f8c128d3c951486e96348663893dca5bae41
 
 if [[ ${1:-} == --installed-version && ! -x "$binary" ]]; then
-    printf 'Claude Code %s · akan diunduh saat pertama dibuka\n' "$version"
+    printf 'Claude Code %s · downloads on first launch\n' "$version"
     exit 0
 fi
 if [[ ! -x "$binary" ]]; then
@@ -14,16 +14,16 @@ if [[ ! -x "$binary" ]]; then
         flock -x 9
         [[ ! -x "$binary" ]] || exit 0
         mkdir -p -- "$support/$version"
-        printf 'Mengunduh Claude Code %s dari Anthropic (sekitar 157 MiB)…\n' "$version"
+        printf 'Downloading Claude Code %s from Anthropic (about 157 MiB)…\n' "$version"
         url="https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-$version.tgz"
         # Stream the archive. Only a verified, complete executable gets its final name.
         if ! curl --fail --location --progress-bar --proto '=https' --proto-redir '=https' --connect-timeout 25 "$url" |
             tar -xzOf - package/claude > "$binary.part"; then
-            printf 'Unduhan terputus. Periksa koneksi, lalu buka sesi Claude Code baru untuk mencoba lagi.\n' >&2
+            printf 'Download interrupted. Check your connection, then open Claude Code again.\n' >&2
             exit 1
         fi
         if ! printf '%s  %s\n' "$checksum" "$binary.part" | sha256sum -c --status -; then
-            printf 'Verifikasi berkas Claude Code gagal. Buka sesi baru untuk mengunduh ulang.\n' >&2
+            printf 'Claude Code verification failed. Open a new session to download it again.\n' >&2
             exit 1
         fi
         chmod 700 "$binary.part"

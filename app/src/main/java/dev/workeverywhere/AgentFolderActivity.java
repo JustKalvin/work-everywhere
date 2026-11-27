@@ -40,7 +40,7 @@ public class AgentFolderActivity extends Activity {
         screen.setPadding(style.dp(16),style.dp(12),style.dp(16),style.dp(12));
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(style.button("Kembali",false,v -> onBackPressed()));
+        bar.addView(style.button("Back",false,v -> onBackPressed()));
         TextView title = style.text(20,section.color(style));
         title.setPadding(style.dp(12),0,0,0);
         title.setText(section.title);
@@ -70,16 +70,16 @@ public class AgentFolderActivity extends Activity {
         int request = ++generation;
         String relative = root.toPath().relativize(entry.toPath()).toString();
         path.setText("~/" + section.folder + (relative.isEmpty() ? "" : "/" + relative));
-        message.setText("Memuat…");
+        message.setText("Loading…");
         list.setVisibility(View.GONE);
         document.setVisibility(View.GONE);
         reader.execute(() -> {
             try {
                 File safeRoot = new File(root.getParentFile().getCanonicalFile(), section.folder);
-                if (Files.isSymbolicLink(entry.toPath())) throw new IOException("Pratinjau tautan simbolis tidak tersedia.");
+                if (Files.isSymbolicLink(entry.toPath())) throw new IOException("Symbolic links cannot be previewed.");
                 if (!entry.getCanonicalFile().equals(new File(safeRoot,relative)) ||
                     !entry.toPath().normalize().startsWith(root.toPath()))
-                    throw new IOException("Lokasi berada di luar folder agent.");
+                    throw new IOException("This location is outside the agent folder.");
                 if (entry.isDirectory()) showDirectory(request,entry);
                 else showFile(request,entry);
             } catch (IOException | SecurityException e) {
@@ -90,7 +90,7 @@ public class AgentFolderActivity extends Activity {
 
     private void showDirectory(int request, File directory) throws IOException {
         File[] children = directory.listFiles();
-        if (children == null) throw new IOException("Folder ini tidak dapat dibaca.");
+        if (children == null) throw new IOException("This folder cannot be read.");
         List<String> labels = new ArrayList<>();
         for (File child : children) {
             boolean folder = Files.isDirectory(child.toPath(),LinkOption.NOFOLLOW_LINKS);
@@ -98,7 +98,7 @@ public class AgentFolderActivity extends Activity {
         }
         labels.sort(Comparator.comparing((String name) -> !name.endsWith("/")).thenComparing(Collator.getInstance()));
         display(request,() -> {
-            message.setText(labels.isEmpty() ? "Folder ini kosong." : "");
+            message.setText(labels.isEmpty() ? "This folder is empty." : "");
             list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels));
             list.setOnItemClickListener((parent,v,index,id) -> show(new File(directory,labels.get(index))));
             list.setVisibility(View.VISIBLE);
@@ -107,16 +107,16 @@ public class AgentFolderActivity extends Activity {
     }
 
     private void showFile(int request, File file) throws IOException {
-        if (!file.isFile()) throw new IOException("File ini tidak tersedia.");
+        if (!file.isFile()) throw new IOException("This file is unavailable.");
         byte[] bytes = new byte[PREVIEW_BYTES + 1];
         int size = 0;
         try (InputStream input = Files.newInputStream(file.toPath(),LinkOption.NOFOLLOW_LINKS)) {
             int count;
             while (size < bytes.length && (count = input.read(bytes,size,bytes.length-size)) > 0) size += count;
         }
-        for (int i=0; i<size; i++) if (bytes[i] == 0) throw new IOException("File biner. Pratinjau teks tidak tersedia.");
+        for (int i=0; i<size; i++) if (bytes[i] == 0) throw new IOException("Text preview is unavailable for binary files.");
         String text = new String(bytes,0,Math.min(size,PREVIEW_BYTES),StandardCharsets.UTF_8);
-        String note = size > PREVIEW_BYTES ? "Pratinjau 32 KiB pertama." : size == 0 ? "File ini kosong." : "";
+        String note = size > PREVIEW_BYTES ? "Showing the first 32 KiB." : size == 0 ? "This file is empty." : "";
         display(request,() -> {
             message.setText(note);
             preview.setText(text);

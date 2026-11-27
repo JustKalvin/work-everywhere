@@ -41,7 +41,7 @@ public class PhoneFolderActivity extends Activity {
             repository = new EditText(this);
             repository.setSingleLine();
             repository.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-            repository.setHint("Repo GitHub: pemilik/repo atau URL HTTPS");
+            repository.setHint("GitHub repository: owner/repo or HTTPS URL");
             if (state != null) repository.setText(state.getString(REPO));
             screen.addView(repository);
         }
@@ -72,11 +72,11 @@ public class PhoneFolderActivity extends Activity {
     private void refresh() {
         ++requestId;
         if (!hasStorageAccess()) {
-            location.setText("Agar Git dan agent bisa mengubah file langsung di folder pilihanmu, izinkan Work Everywhere mengakses penyimpanan bersama HP.");
+            location.setText("Allow Work Everywhere to access device storage so Git and your agent can edit files in the folder you choose.");
             list.setVisibility(View.GONE);
             action.setVisibility(View.VISIBLE);
             action.setEnabled(true);
-            action.setText("Izinkan akses folder HP");
+            action.setText("Allow folder access");
             action.setOnClickListener(v -> requestAccess());
             return;
         }
@@ -103,7 +103,7 @@ public class PhoneFolderActivity extends Activity {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
             } catch (ActivityNotFoundException unavailable) {
-                location.setText("Buka Pengaturan HP dan izinkan akses semua file untuk Work Everywhere.");
+                location.setText("Open device settings and allow all files access for Work Everywhere.");
             }
         }
     }
@@ -122,7 +122,7 @@ public class PhoneFolderActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 30) root = volume.getDirectory();
             else if (volume.isPrimary()) root = Environment.getExternalStorageDirectory();
             else root = legacyVolumeRoot(storage, volume);
-            if (root != null) volumes.put(root, volume.isPrimary() ? "Penyimpanan internal" : volume.getDescription(this));
+            if (root != null) volumes.put(root, volume.isPrimary() ? "Internal storage" : volume.getDescription(this));
         }
     }
 
@@ -144,7 +144,7 @@ public class PhoneFolderActivity extends Activity {
         ++requestId;
         folder = null;
         List<File> roots = new ArrayList<>(volumes.keySet());
-        location.setText(roots.isEmpty() ? "Penyimpanan HP belum tersedia." : "Pilih penyimpanan");
+        location.setText(roots.isEmpty() ? "Device storage is unavailable." : "Choose storage");
         action.setVisibility(View.GONE);
         list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>(volumes.values())));
         list.setOnItemClickListener((parent, view, index, id) -> browse(roots.get(index)));
@@ -164,19 +164,19 @@ public class PhoneFolderActivity extends Activity {
         list.setOnItemClickListener(null);
         action.setVisibility(View.VISIBLE);
         action.setEnabled(false);
-        action.setText(repository == null ? "Gunakan folder ini" : "Clone repo di folder ini");
+        action.setText(repository == null ? "Use this folder" : "Clone repository here");
         action.setOnClickListener(v -> {
             if (!isUsable(directory)) { refresh(); return; }
             Intent result = new Intent().putExtra(FOLDER, directory.getPath());
             if (repository != null) {
                 String repo = repositoryName(repository.getText().toString());
                 if (repo == null) {
-                    repository.setError("Masukkan pemilik/repo atau URL repo di github.com.");
+                    repository.setError("Enter owner/repo or a github.com repository URL.");
                     repository.requestFocus();
                     return;
                 }
                 if (new File(directory, repo.substring(repo.indexOf('/') + 1)).exists()) {
-                    Toast.makeText(this, "Tujuan sudah ada. Pilih folder lain atau buka repo melalui Buka Codex.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "This repository already exists here. Choose another folder or use Open workspace.", Toast.LENGTH_LONG).show();
                     return;
                 }
                 result.putExtra(REPO, repo);
@@ -192,14 +192,14 @@ public class PhoneFolderActivity extends Activity {
             runOnUiThread(() -> {
                 if (requestId != generation || isFinishing() || isDestroyed()) return;
                 List<String> entries = new ArrayList<>();
-                entries.add("↑ Kembali");
+                entries.add("↑ Back");
                 if (children != null) for (File child : children) entries.add(child.getName());
                 list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, entries));
                 list.setOnItemClickListener((parent, view, index, id) -> {
                     if (index == 0) up(); else browse(children[index - 1]);
                 });
                 action.setEnabled(writable);
-                if (!writable) action.setText("Folder ini tidak dapat digunakan");
+                if (!writable) action.setText("This folder cannot be used");
             });
         });
     }

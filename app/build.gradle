@@ -3,6 +3,19 @@ plugins {
 }
 
 def upstream = rootProject.file('.build/terminal')
+abstract class PhoneSkillAssets extends DefaultTask {
+    @InputDirectory abstract DirectoryProperty getSkillDirectory()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+    @javax.inject.Inject abstract FileSystemOperations getFileSystem()
+
+    @TaskAction void stage() {
+        fileSystem.copy {
+            from skillDirectory
+            include 'SKILL.md', 'scripts/export-phone.sh'
+            into outputDirectory.dir('move-session-to-laptop')
+        }
+    }
+}
 android {
     namespace 'com.termux.view'
     compileSdk 36
@@ -11,8 +24,8 @@ android {
         applicationId 'com.termux'
         minSdk 26
         targetSdk 28
-        versionCode 12
-        versionName '0.6.0'
+        versionCode 19
+        versionName '0.9.0'
         testApplicationId 'dev.workeverywhere.acceptance'
         testInstrumentationRunner 'dev.workeverywhere.DeviceAcceptance'
     }
@@ -33,7 +46,14 @@ android {
     // Private sideload only. These ARM64 CLI programs execute from app-private storage.
     lint.disable += 'ExpiredTargetSdkVersion'
 }
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def stage = tasks.register("stage${variant.name.capitalize()}PhoneSkill", PhoneSkillAssets) {
+        skillDirectory.set(rootProject.layout.projectDirectory.dir('skills/move-session-to-laptop'))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(stage, { it.outputDirectory })
+}
 dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'androidx.annotation:annotation:1.9.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'

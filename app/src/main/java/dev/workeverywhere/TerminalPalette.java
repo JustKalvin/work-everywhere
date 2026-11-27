@@ -5,9 +5,9 @@ import com.termux.terminal.TerminalColors;
 import java.util.Properties;
 
 enum TerminalPalette {
-    FOREST("Hijau hutan", "#15251F"),
-    GRAPHITE("Grafit", "#202124"),
-    MIDNIGHT("Biru malam", "#152236");
+    FOREST("Forest green", "#15251F"),
+    GRAPHITE("Graphite", "#202124"),
+    MIDNIGHT("Midnight blue", "#152236");
 
     final String label;
     private final String background;

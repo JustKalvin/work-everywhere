@@ -43,7 +43,7 @@ public class WorkspaceFlowTest {
             EditText repo = (EditText) screen.getChildAt(0);
             ListView list = (ListView) screen.getChildAt(2);
             Button use = (Button) screen.getChildAt(3);
-            clickEntry(list, "Penyimpanan internal");
+            clickEntry(list, "Internal storage");
             clickEntry(list, "My Projects");
             waitForEntry(list, "existing");
             repo.setText("someone/existing");
@@ -91,23 +91,57 @@ public class WorkspaceFlowTest {
         }
     }
 
+    @Test @Config(qualifiers = "w600dp-h800dp-mdpi")
+    public void largeTextUsesFullWidthAgentCardsAndKeepsToolsReachable() {
+        Application app = RuntimeEnvironment.getApplication();
+        android.content.res.Configuration config = new android.content.res.Configuration(app.getResources().getConfiguration());
+        config.fontScale = 1.8f;
+        ChatStyle style = new ChatStyle(app.createConfigurationContext(config));
+        MainMenu home = new MainMenu(style, agent -> {}, v -> {}, v -> {}, v -> {});
+        int width = android.view.View.MeasureSpec.makeMeasureSpec(style.dp(600), android.view.View.MeasureSpec.EXACTLY);
+        home.measure(width, android.view.View.MeasureSpec.UNSPECIFIED);
+        home.layout(0, 0, home.getMeasuredWidth(), home.getMeasuredHeight());
+        assertEquals(LinearLayout.VERTICAL, home.agents.getOrientation());
+        for (int i = 0; i < home.agents.getChildCount(); i++) {
+            android.view.View card = home.agents.getChildAt(i);
+            assertEquals(home.agents.getWidth(), card.getWidth());
+            assertTrue(card.getHeight() >= style.dp(48));
+            assertTrue(card.isFocusable());
+        }
+        assertTrue(home.github.getHeight() >= style.dp(48));
+        assertTrue(home.cleaner.getHeight() >= style.dp(48));
+    }
+
     @Test public void pickerScopesUtilitiesFoldersAndSessionsAndBackKeepsThemAvailable() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
         try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
             ConsoleActivity activity = controller.get();
-            assertTrue(activity.picker.isShown());
+            assertTrue(activity.mainMenu.agents.isShown());
             assertFalse(activity.menu.isShown());
+            assertFalse(activity.mainMenu.cleaner.isEnabled());
             RecordingService service = Robolectric.buildService(RecordingService.class).get();
             service.runtime = new RuntimeFiles(activity);
             service.ready = true;
             activity.service = service;
-            int codex = service.open("diagnostics",service.runtime.projects,"",AgentSection.CODEX);
-            int claude = service.open("github",service.runtime.projects,"",AgentSection.CLAUDE);
+            int codex = service.open("agent",service.runtime.projects,"",AgentSection.CODEX);
+            int claude = service.open("claude",service.runtime.projects,"",AgentSection.CLAUDE);
+            activity.onResume();
+            assertTrue(activity.mainMenu.cleaner.isEnabled());
+            activity.mainMenu.cleaner.performClick();
+            assertEquals(CleanerActivity.class.getName(), shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+            assertTrue(activity.mainMenu.github.isShown());
+            activity.mainMenu.github.performClick();
+            int github = activity.selected;
+            assertEquals("github",service.modes.get(github));
+            assertNull(activity.section);
+            activity.menu.performClick();
+            assertTrue(activity.mainMenu.agents.isShown());
             for (AgentSection agent : AgentSection.values()) {
-                Button card = (Button)activity.picker.getChildAt(agent.ordinal());
-                assertEquals(agent.title,card.getText());
+                android.view.View card = activity.mainMenu.agents.getChildAt(agent.ordinal());
+                assertEquals(agent.title,card.getContentDescription());
                 card.performClick();
+                assertFalse(activity.mainMenu.github.isShown());
                 assertEquals(agent.folderAction,activity.dataFolder.getText());
                 activity.dataFolder.performClick();
                 Intent data = shadowOf(activity).getNextStartedActivity();
@@ -116,14 +150,21 @@ public class WorkspaceFlowTest {
                 activity.menu.performClick();
                 ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
                 int own = agent == AgentSection.CODEX ? codex : claude;
-                int other = agent == AgentSection.CODEX ? claude : codex;
-                waitForEntry(menu,service.label(own));
-                for (int i=0; i<menu.getCount(); i++) assertNotEquals(service.label(other),menu.getItemAtPosition(i));
-                clickEntry(menu,service.label(own));
+                assertEquals(4,menu.getCount());
+                assertEquals("Delete session",menu.getItemAtPosition(2));
+                assertEquals("Sessions",menu.getItemAtPosition(3));
+                clickEntry(menu,"Sessions");
+                ListView sessions = ShadowAlertDialog.getLatestAlertDialog().getListView();
+                assertEquals(1,sessions.getCount());
+                clickEntry(sessions,service.label(own));
+                assertEquals(own,activity.selected);
                 activity.menu.performClick();
-                clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Back to menu");
-                assertTrue(activity.picker.isShown());
-                assertEquals(2,service.folders.size());
+                menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
+                assertEquals(5,menu.getCount());
+                assertEquals("Git · Changes & History",menu.getItemAtPosition(1));
+                clickEntry(menu, "Main menu");
+                assertTrue(activity.mainMenu.agents.isShown());
+                assertEquals(3,service.folders.size());
             }
             activity.onNewIntent(new Intent().putExtra(SessionService.SESSION,claude));
             assertEquals(AgentSection.CLAUDE,activity.section);
@@ -166,7 +207,7 @@ public class WorkspaceFlowTest {
         }
     }
 
-    @Test public void claudeWorkspaceAndParallelSessionUseClaudeWithoutCodexLogin() throws Exception {
+    @Test public void claudeWorkspaceOpensWithoutCodexLogin() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
         try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
@@ -175,16 +216,13 @@ public class WorkspaceFlowTest {
             service.runtime = new RuntimeFiles(activity);
             service.ready = true;
             activity.service = service;
-            activity.picker.getChildAt(AgentSection.CLAUDE.ordinal()).performClick();
-            activity.menu.performClick();
-            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Buka Claude Code");
-            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Folder HP");
+            activity.mainMenu.agents.getChildAt(AgentSection.CLAUDE.ordinal()).performClick();
+            activity.openFolder.performClick();
+            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Device folder");
             int request = shadowOf(activity).getNextStartedActivityForResult().requestCode;
             File folder = Files.createTempDirectory("claude-project").toFile();
             activity.onActivityResult(request, Activity.RESULT_OK, new Intent().putExtra(PhoneFolderActivity.FOLDER, folder.getPath()));
-            activity.menu.performClick();
-            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Sesi baru di folder ini");
-            assertEquals(2, service.folders.size());
+            assertEquals(1, service.folders.size());
             assertTrue(service.requested.isEmpty());
             for (int id : service.folders.keySet()) {
                 assertEquals(folder, service.folders.get(id));
@@ -220,7 +258,7 @@ public class WorkspaceFlowTest {
         assertTrue(service.claudeLoginPages.isEmpty());
     }
 
-    @Test public void openAndAdditionalSessionsRequestTheSameFolder() throws Exception {
+    @Test public void emptySessionsAndWorkspacePickerAreAvailableBeforeCodexLogin() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
         try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
@@ -228,25 +266,69 @@ public class WorkspaceFlowTest {
             RecordingService service = Robolectric.buildService(RecordingService.class).get();
             service.ready = true;
             activity.service = service;
-            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
+            activity.mainMenu.agents.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.menu.performClick();
             ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
-            for (int i = 0; i < menu.getCount(); i++) assertNotEquals("Login ChatGPT", menu.getItemAtPosition(i));
-            clickEntry(menu, "Buka Codex");
-            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Folder HP");
+            assertEquals(3, menu.getCount());
+            clickEntry(menu, "Sessions");
+            AlertDialog empty = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals("No sessions yet.", shadowOf(empty).getMessage());
+            empty.dismiss();
+            activity.openFolder.performClick();
+            clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Device folder");
             ShadowActivity.IntentForResult picker = shadowOf(activity).getNextStartedActivityForResult();
             File folder = Files.createTempDirectory("phone-repo").toFile();
             activity.onActivityResult(picker.requestCode, Activity.RESULT_OK,
                 new Intent().putExtra(PhoneFolderActivity.FOLDER, folder.getPath()));
-            activity.selected = 7;
-            service.folders.put(7, folder);
-            service.modes.put(7, "agent");
-            service.owners.put(7, AgentSection.CODEX);
-            for (int i = 0; i < 2; i++) {
+            assertEquals(java.util.Collections.singletonList(folder), service.requested);
+        }
+    }
+
+    @Test public void renameUpdatesOnlyTheChosenTerminalInAnAgentsSessionList() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new ComponentName(app, SessionService.class));
+        try (ActivityController<ConsoleActivity> controller = Robolectric.buildActivity(ConsoleActivity.class).setup()) {
+            ConsoleActivity activity = controller.get();
+            RecordingService service = Robolectric.buildService(RecordingService.class).get();
+            service.runtime = new RuntimeFiles(activity);
+            service.ready = true;
+            activity.service = service;
+            File folder = service.runtime.projects;
+            for (AgentSection agent : AgentSection.values()) {
+                int first = service.open(agent.mode, folder, "", agent);
+                int second = service.open(agent.mode, folder, "", agent);
+                TerminalSession terminal = new TerminalSession("bash", folder.getPath(), new String[0], new String[0], 80, null);
+                service.sessions.put(first, terminal);
+                activity.mainMenu.agents.getChildAt(agent.ordinal()).performClick();
                 activity.menu.performClick();
-                clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Sesi baru di folder ini");
+                clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), "Sessions");
+                AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
+                Button rename = picker.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals("Rename Session", rename.getText().toString());
+                rename.performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), service.label(first));
+                AlertDialog editor = ShadowAlertDialog.getLatestAlertDialog();
+                EditText name = editor.findViewById(android.R.id.edit);
+                assertEquals(folder.getName(), name.getText().toString());
+                name.setText("  ");
+                Button save = editor.getButton(DialogInterface.BUTTON_POSITIVE);
+                save.performClick();
+                assertTrue(editor.isShowing());
+                assertNotNull(name.getError());
+                name.setText("  Fix sign-in  ");
+                save.performClick();
+                assertEquals("Fix sign-in", service.sessionName(first));
+                assertEquals(folder.getName(), service.sessionName(second));
+                assertSame(terminal, service.sessions.get(first));
+                picker = ShadowAlertDialog.getLatestAlertDialog();
+                assertEquals(2, picker.getListView().getCount());
+                clickEntry(picker.getListView(), service.label(first));
+                assertEquals(first, activity.selected);
+                assertTrue(activity.subtitle.getText().toString().contains("Fix sign-in"));
+                activity.onBackPressed();
+                activity.onBackPressed();
             }
-            assertEquals(java.util.Arrays.asList(folder, folder, folder), service.requested);
         }
     }
 
@@ -268,14 +350,14 @@ public class WorkspaceFlowTest {
                 service.owners.put(id, AgentSection.CODEX);
             }
             activity.service = service;
-            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
+            activity.mainMenu.agents.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = 8;
             activity.menu.setEnabled(true);
             for (int choice : new int[]{DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_POSITIVE}) {
                 activity.menu.performClick();
                 ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
                 assertTrue(menu.getAdapter().getCount() > 0);
-                clickEntry(menu, "Hapus sesi");
+                clickEntry(menu, "Delete session");
                 clickEntry(ShadowAlertDialog.getLatestAlertDialog().getListView(), service.label(7));
                 assertEquals(2, service.sessions.size());
                 ShadowAlertDialog.getLatestAlertDialog().getButton(choice).performClick();

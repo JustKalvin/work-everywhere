@@ -27,11 +27,14 @@ case "$1" in
         cd -- "$2"
         target=${3#*/}
         if [[ -e "$target" || -L "$target" ]]; then
-            printf 'Tujuan sudah ada: %s/%s\n' "$PWD" "$target" >&2
+            printf 'Destination already exists: %s/%s\n' "$PWD" "$target" >&2
             exit 1
         fi
         git clone -- "https://github.com/$3.git" "$target"
-        printf '\nRepo tersimpan di %s/%s\nBuka folder kerja dengan agent yang dipilih, lalu pilih repo ini.\n' "$PWD" "$target"
+        if [[ -n "${WORK_CLONE_ID:-}" ]]; then
+            printf '%s' "$WORK_CLONE_ID" > "$target/.git/work-everywhere-clone"
+        fi
+        printf '\nRepository cloned to %s/%s\nChoose Open workspace for your agent, then select this repository.\n' "$PWD" "$target"
         ;;
     agent)
         # The PTY can still launch Bash after a failed chdir (for example, if an SD card was removed).
@@ -40,7 +43,9 @@ case "$1" in
         if [[ -n "${3:-}" ]]; then resume=(resume "$3"); fi
         exec codex --no-daemon -a on-request \
             -c "notify=[\"$PREFIX/bin/work-notify\"]" \
-            -c 'tui.notifications=["approval-requested"]' \
+            -c 'tui.terminal_title=["thread-id"]' \
+            -c 'tui.notifications=["approval-requested","async-question"]' \
+            -c 'tui.notification_condition="always"' \
             -c 'tui.notification_method="bel"' "${resume[@]}"
         ;;
     claude)

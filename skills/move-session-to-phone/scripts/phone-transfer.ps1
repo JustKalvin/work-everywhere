@@ -2,10 +2,15 @@
 param(
     [string] $DeviceId,
     [string] $StorageName,
-    [string] $Archive
+    [string] $Archive,
+    [ValidateSet('List','Pending','Approved','FindDeparture','Receive','Receipt','PreparePhone')] [string] $ReturnAction,
+    [switch] $Machine,
+    [string] $Name,
+    [string] $LocalDirectory
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Machine) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $storageDevice = [Windows.Devices.Portable.StorageDevice, Windows.Devices.Portable, ContentType=WindowsRuntime]
 $discovery = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType=WindowsRuntime]
@@ -47,7 +52,7 @@ $phone = $phones[0]
 $stores = Wait-Operation ($phone.Root.GetFoldersAsync()) $folderList
 if ($stores.Count -eq 0) { throw 'Penyimpanan belum tersedia. Buka kunci HP, izinkan akses file, lalu periksa ulang.' }
 if ($StorageName) {
-    $choices = @($stores | Where-Object Name -eq $StorageName)
+    $choices = @($stores | Where-Object { $_.Name -eq $StorageName -or $_.DisplayName -eq $StorageName })
 } elseif ($stores.Count -eq 1) {
     if ($stores[0].Name -match '\bSD\b|removable|portable storage|kartu memori') {
         throw 'Hanya penyimpanan eksternal terlihat. Buka penyimpanan internal HP lalu periksa ulang.'
@@ -63,7 +68,14 @@ if ($choices.Count -ne 1) {
 $store = $choices[0]
 $storeLabel = $store.DisplayName
 $null = Wait-Operation ($store.GetFoldersAsync()) $folderList
-[pscustomobject]@{ Status = 'READY'; Phone = $phone.Name; DeviceId = $phone.Id; Storage = $storeLabel } | Format-List | Out-Host
+$binding = [pscustomobject]@{ Status = 'READY'; Phone = $phone.Name; DeviceId = $phone.Id; Storage = $storeLabel }
+if (!$Machine) { $binding | Format-List | Out-Host }
+elseif (!$ReturnAction) { $binding | ConvertTo-Json -Compress; return }
+if ($ReturnAction) {
+    $returnSkill = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'move-session-to-laptop'
+    & (Join-Path $returnSkill 'scripts/return-mtp.ps1')
+    return
+}
 if (-not $Archive) { return }
 
 $source = Get-Item -LiteralPath $Archive

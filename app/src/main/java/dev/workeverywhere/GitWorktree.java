@@ -60,24 +60,24 @@ final class GitWorktree {
             byte[] bytes=read(process.getInputStream(),limit+1);
             if (bytes.length>limit) {
                 process.destroyForcibly();
-                if (limit==LIST_LIMIT) throw new IOException("Daftar Git terlalu besar untuk ditampilkan.");
-                return new Result(0,new String(bytes,0,limit,StandardCharsets.UTF_8)+"\n… Pratinjau dipotong.","");
+                if (limit==LIST_LIMIT) throw new IOException("The Git listing is too large to display.");
+                return new Result(0,new String(bytes,0,limit,StandardCharsets.UTF_8)+"\n… Preview truncated.","");
             }
             int code=process.waitFor();
             drain.join();
             return new Result(code,new String(bytes,StandardCharsets.UTF_8),error.toString("UTF-8").trim());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("Operasi Git terputus.",e);
+            throw new IOException("Git operation interrupted.",e);
         } finally { process.destroy(); }
     }
     Result command(String... args) throws IOException {
         Result result=run(LIST_LIMIT,args);
-        if (result.code!=0) throw new IOException(result.error.isEmpty() ? "Git gagal ("+result.code+")." : result.error);
+        if (result.code!=0) throw new IOException(result.error.isEmpty() ? "Git failed ("+result.code+")." : result.error);
         return result;
     }
     enum Group {
-        STAGED("Staged"), UNSTAGED("Unstaged"), UNTRACKED("Untracked"), CONFLICT("Konflik"), COMMIT("Commit");
+        STAGED("Staged"), UNSTAGED("Unstaged"), UNTRACKED("Untracked"), CONFLICT("Conflict"), COMMIT("Commit");
         private final String label;
         Group(String label) { this.label=label; }
         public String toString() { return label; }
@@ -127,7 +127,7 @@ final class GitWorktree {
     private String patch(List<String> args,boolean allowDifferent) throws IOException {
         Result result=run(256*1024,args.toArray(new String[0]));
         if (result.code!=0 && !(allowDifferent && result.code==1)) throw new IOException(result.error);
-        return result.output.isEmpty() ? "Tidak ada perbedaan teks." : result.output;
+        return result.output.isEmpty() ? "No text differences." : result.output;
     }
 
     static final int PAGE_SIZE=30;
@@ -149,10 +149,10 @@ final class GitWorktree {
             String[] fields=row.split("\0",-1);
             if(fields.length==2 && !fields[1].isEmpty() && fields[0].equals(branch)) {
                 return run(4096,"rev-parse","--verify","@{upstream}^{commit}").code==0 ?
-                    fields[1] : "Upstream belum tersedia · "+fields[1];
+                    fields[1] : "Upstream unavailable · "+fields[1];
             }
         }
-        return "Upstream belum diatur";
+        return "No upstream configured";
     }
     List<Commit> history(int offset) throws IOException {
         List<Commit> result=new ArrayList<>();
@@ -165,7 +165,7 @@ final class GitWorktree {
             if (!tip.isEmpty()) {
                 Result ancestor=run(4096,"merge-base","--is-ancestor",fields[i],tip);
                 if (ancestor.code>1) throw new IOException(ancestor.error);
-                status=(ancestor.code==0 ? "Ada di " : "Lokal · belum ada di ")+label;
+                status=(ancestor.code==0 ? "On " : "Local · not on ")+label;
             }
             result.add(new Commit(fields[i],fields[i+1],fields[i+2],fields[i+3],status));
         }

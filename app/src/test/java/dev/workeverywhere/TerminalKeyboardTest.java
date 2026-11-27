@@ -37,10 +37,11 @@ public class TerminalKeyboardTest {
         Shadows.shadowOf(app).declareComponentUnbindable(new ComponentName(app,SessionService.class));
         try(ActivityController<ConsoleActivity> controller=Robolectric.buildActivity(ConsoleActivity.class).setup()) {
             ConsoleActivity activity=controller.get();
+            assertEquals(android.widget.LinearLayout.HORIZONTAL, activity.mainMenu.agents.getOrientation());
             SessionService service=Robolectric.buildService(SessionService.class).get();
             service.ready=true; activity.service=service;
             for(AgentSection agent:AgentSection.values()) {
-                activity.picker.getChildAt(agent.ordinal()).performClick();
+                activity.mainMenu.agents.getChildAt(agent.ordinal()).performClick();
                 assertTrue(activity.importSession.isShown());
                 assertTrue(activity.workspace.getLayoutParams().width>0);
                 activity.importSession.performClick();
@@ -63,7 +64,7 @@ public class TerminalKeyboardTest {
             service.folders.put(id, new File("/"));
             service.modes.put(id, "diagnostics");
             activity.service = service;
-            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
+            activity.mainMenu.agents.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = id;
             activity.onResume();
             assertEquals(View.VISIBLE, activity.terminal.getVisibility());
@@ -98,14 +99,14 @@ public class TerminalKeyboardTest {
                 service.modes.put(id, "diagnostics");
             }
             activity.service = service;
-            activity.picker.getChildAt(AgentSection.CODEX.ordinal()).performClick();
+            activity.mainMenu.agents.getChildAt(AgentSection.CODEX.ordinal()).performClick();
             activity.selected = 2;
             activity.onResume();
             int green = ((ColorDrawable)activity.terminal.getBackground()).getColor();
             activity.menu.performClick();
             android.widget.ListView menu = ShadowAlertDialog.getLatestAlertDialog().getListView();
             int index = 0;
-            while (index < menu.getCount() && !"Latar terminal".equals(menu.getItemAtPosition(index))) index++;
+            while (index < menu.getCount() && !"Terminal background".equals(menu.getItemAtPosition(index))) index++;
             assertTrue(index < menu.getCount());
             menu.performItemClick(null, index, menu.getItemIdAtPosition(index));
             android.widget.ListView picker = ShadowAlertDialog.getLatestAlertDialog().getListView();

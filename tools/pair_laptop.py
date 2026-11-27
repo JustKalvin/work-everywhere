@@ -24,10 +24,11 @@ import time
 import tkinter as tk
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from tkinter import ttk
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tkinter import filedialog, ttk
 
 import segno
+import wifi_sessions as wifi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -92,8 +93,8 @@ def server_identity(folder):
     return context, cert.fingerprint(hashes.SHA256()).hex()
 
 
-class PairingServer(HTTPServer):
-    def __init__(self, host, folder):
+class PairingServer(ThreadingHTTPServer):
+    def __init__(self, host, folder, transfers=False, invite=True):
         self.context, self.fingerprint = server_identity(folder)
         self.database = folder / "devices.sqlite3"
         self.code = secrets.token_urlsafe(32)
@@ -103,7 +104,13 @@ class PairingServer(HTTPServer):
         self.decision = queue.Queue()
         self.closed = threading.Event()
         self.claimed = False
-        super().__init__((host, 0), PairRequest)
+        self.lock = threading.Lock()
+        self.transfer_folder = folder if transfers else None
+        self.invite = invite
+        self.repo = None
+        if transfers:
+            wifi.init(folder)
+        super().__init__((host, wifi.PORT if transfers else 0), PairRequest)
         self.timeout = 0.25
 
     def invitation(self):
@@ -123,7 +130,7 @@ class PairingServer(HTTPServer):
 
     def listen(self):
         try:
-            while self.available() and not self.claimed:
+            while not self.closed.is_set() and (self.transfer_folder or (self.available() and not self.claimed)):
                 self.handle_request()
         finally:
             self.server_close()
@@ -141,7 +148,10 @@ class PairRequest(BaseHTTPRequestHandler):
         pass  # The invitation and the phone credential are never written to request logs.
 
     def reply(self, status, message):
-        body = json.dumps({"status": message}).encode()
+        self.send_json(status, {"status": message})
+
+    def send_json(self, status, data):
+        body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -151,9 +161,11 @@ class PairRequest(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server = self.server
+        if self.path.startswith("/v1/files") and server.transfer_folder:
+            return wifi.route(self)
         if self.path != PAIR_PATH:
             return self.reply(404, "unknown_endpoint")
-        if server.claimed or not server.available():
+        if not server.invite or server.claimed or not server.available():
             return self.reply(410, "invitation_closed")
         authorization = self.headers.get("Authorization", "").encode("latin1")
         if not hmac.compare_digest(authorization, ("Bearer " + server.code).encode()):
@@ -174,7 +186,10 @@ class PairRequest(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError):
             return self.reply(400, "invalid_phone")
 
-        server.claimed = True
+        with server.lock:
+            if server.claimed or not server.available():
+                return self.reply(410, "invitation_closed")
+            server.claimed = True
         server.events.put(("confirm", name.strip()))
         try:
             approved = server.decision.get(timeout=max(0, server.deadline - time.monotonic()))
@@ -196,19 +211,27 @@ class PairRequest(BaseHTTPRequestHandler):
         server.events.put(("finished", f"Paired with {name.strip()}."))
         self.reply(200, "paired")
 
+    def do_GET(self):
+        if self.server.transfer_folder and self.path.startswith("/v1/files"):
+            return wifi.route(self)
+        self.reply(404, "unknown_endpoint")
+
+    do_PUT = do_GET
+
 
 def show_qr(window, server):
     window.title("Work Everywhere · Pair a phone")
     frame = ttk.Frame(window, padding=20)
     frame.pack()
-    ttk.Label(frame, text="Pair a phone", font=("Segoe UI", 18, "bold")).pack(anchor="w")
+    ttk.Label(frame, text="Pair a phone" if server.invite else "Wi-Fi transfers", font=("Segoe UI", 18, "bold")).pack(anchor="w")
     message = tk.StringVar(value=f"Scan this code to pair with {socket.gethostname()}.")
     ttk.Label(frame, textvariable=message, wraplength=360).pack(anchor="w", pady=(6, 12))
     png = io.BytesIO()
     segno.make_qr(server.invitation(), error="m").save(png, kind="png", scale=5, border=4)
     image = tk.PhotoImage(master=window, data=base64.b64encode(png.getvalue()))
     qr = ttk.Label(frame, image=image)
-    qr.pack()
+    if server.invite:
+        qr.pack()
     status = tk.StringVar()
     ttk.Label(frame, textvariable=status).pack(anchor="w", pady=(8, 0))
     actions = ttk.Frame(frame)
@@ -219,6 +242,34 @@ def show_qr(window, server):
 
     ttk.Button(actions, text="Decline", command=lambda: choose(False)).pack(side="left")
     ttk.Button(actions, text="Pair phone", command=lambda: choose(True)).pack(side="left", padx=8)
+
+    if server.transfer_folder:
+        ttk.Label(frame, text=f"Laptop address: {server.server_address[0]}").pack(anchor="w")
+        note = tk.StringVar(value="Wi-Fi transfers are on while this window is open.")
+        ttk.Label(frame, textvariable=note, wraplength=360).pack(anchor="w", pady=6)
+        def select_worktree():
+            path = filedialog.askdirectory(title="Select a worktree for phone-originated sessions")
+            if path:
+                try:
+                    server.repo = Path(wifi.receive_phone.restore.value(Path(path), "rev-parse", "--show-toplevel")).resolve()
+                    note.set("Return worktree: " + str(server.repo))
+                except (ValueError, OSError) as exc:
+                    note.set(str(exc))
+        ttk.Button(frame, text="Select return worktree", command=select_worktree).pack(anchor="w")
+        notices = queue.Queue(maxsize=1)
+        def report(text):
+            if notices.empty():
+                notices.put_nowait(text)
+        def update_note():
+            if not notices.empty():
+                note.set(notices.get_nowait())
+            window.after(1000, update_note)
+        window.after(1000, update_note)
+        threading.Thread(target=wifi.handle_returns, args=(server.transfer_folder, lambda: server.repo, server.closed, report),
+                         daemon=True).start()
+        if not server.invite:
+            window.title("Work Everywhere · Wi-Fi transfers")
+            message.set("Wi-Fi receiver ready. Open Work Everywhere on your paired phone.")
 
     def refresh():
         remaining = max(0, int(server.deadline - time.monotonic() + 0.99))
@@ -239,22 +290,27 @@ def show_qr(window, server):
         else:
             qr.pack_forget()
             actions.pack_forget()
-            message.set("Invitation expired. Open Pair a phone again for a new code.")
+            message.set("Invitation expired. Close this window and open Pair a phone again for a new code.")
             status.set("")
-    refresh()
+    if server.invite:
+        refresh()
     window.mainloop()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=ipaddress.IPv4Address, help="Laptop LAN IPv4 address to bind and advertise")
+    parser.add_argument("--receive", action="store_true", help="Run transfers using existing pairings")
+    parser.add_argument("--repo", type=Path, help="Default return worktree for sessions created on the phone")
     args = parser.parse_args()
     host = args.host or ipaddress.IPv4Address(lan_address())
     if host.is_unspecified or host.is_multicast:
         parser.error("Choose the IPv4 address of one laptop network adapter.")
     folder = Path(os.environ["LOCALAPPDATA"]) / "WorkEverywhere" / "wifi-pairing"
     window = tk.Tk()
-    server = PairingServer(str(host), folder)
+    server = PairingServer(str(host), folder, transfers=True, invite=not args.receive)
+    if args.repo:
+        server.repo = Path(wifi.receive_phone.restore.value(args.repo, "rev-parse", "--show-toplevel")).resolve()
     worker = threading.Thread(target=server.listen, daemon=True)
     worker.start()
     try:

@@ -1,3 +1,4 @@
 /gradlew text eol=lf
 /app/src/main/assets/* text eol=lf
 *.py text eol=lf
+/skills/move-session-to-laptop/scripts/export-phone.sh text eol=lf

@@ -1,8 +1,12 @@
 {
   "hooks": {
+    "SessionStart": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" session"}]}],
     "UserPromptSubmit": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" working"}]}],
     "Stop": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" done"}]}],
     "StopFailure": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" done"}]}],
-    "PermissionRequest": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" approval"}]}]
+    "PermissionRequest": [{"hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" approval"}]}],
+    "Notification": [{"matcher":"permission_prompt","hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" approval"}]}],
+    "PreToolUse": [{"matcher":"^AskUserQuestion$","hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" question"}]}],
+    "PostToolUse": [{"matcher":"^AskUserQuestion$","hooks": [{"type":"command","command":"\"$PREFIX/bin/work-notify\" working"}]}]
   }
 }
