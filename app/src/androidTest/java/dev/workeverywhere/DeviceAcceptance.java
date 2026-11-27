@@ -132,7 +132,8 @@ public class DeviceAcceptance extends Instrumentation {
             runOnMainSync(() -> ((Button)ui.picker.getChildAt(agent.ordinal())).performClick());
             waitForIdleSync();
             for(int i=0;i<100 && !ui.importSession.isShown();i++) SystemClock.sleep(50);
-            require(ui.importSession.isShown() && ui.importSession.isEnabled(),"import button");
+            require(ui.importSession.isShown() && ui.importSession.isEnabled(),"import button "+agent.title
+                +" visible="+ui.importSession.isShown()+" enabled="+ui.importSession.isEnabled()+" resumed="+ui.resumed);
             final int[] id={0};
             runOnMainSync(() -> id[0]=ui.service.open("diagnostics",ui.service.runtime.projects,"",agent));
             try {

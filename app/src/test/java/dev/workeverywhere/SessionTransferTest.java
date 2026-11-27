@@ -13,6 +13,8 @@ public class SessionTransferTest {
         Path scratch=Files.createTempDirectory("transfer-boundary");
         Path existing=scratch.resolve("keep.txt");
         Files.write(existing,new byte[]{9});
+        Path abandoned=Files.createDirectories(scratch.resolve("work-everywhere-transfer-v1/txn-12345"));
+        Files.write(abandoned.resolve("partial.bundle"),new byte[]{1,2});
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(bytes)) {
             zip.putNextEntry(new java.util.zip.ZipEntry("untracked/../../keep.txt"));
@@ -24,6 +26,7 @@ public class SessionTransferTest {
             fail("path traversal");
         } catch(IOException expected) { assertTrue(expected.getMessage().contains("Path")); }
         assertArrayEquals(new byte[]{9},Files.readAllBytes(existing));
+        assertFalse(Files.exists(abandoned));
     }
     @Test public void exportedConversationResumesWithItsBranchIndexAndLocalFiles() throws Exception {
         for (String agent:Arrays.asList("codex","claude")) {

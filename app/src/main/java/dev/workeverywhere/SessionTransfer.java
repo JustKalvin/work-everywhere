@@ -2,6 +2,8 @@ package dev.workeverywhere;
 
 import org.json.*;
 import java.io.*;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -21,6 +23,7 @@ final class SessionTransfer {
     private final String executable;
     private final String[] environment;
     private static final Set<String> ENTRIES=new HashSet<>(Arrays.asList("manifest.json","history.bundle","staged.patch","working.patch","thread.jsonl"));
+    private static final Object RESTORE_LOCK=new Object();
     SessionTransfer(File home,String executable,String[] environment) {
         this(home,home,executable,environment);
     }
@@ -70,47 +73,60 @@ final class SessionTransfer {
         File privateHome=home.getCanonicalFile();
         mkdir(privateHome);
         File cache=stagingRoot.getCanonicalFile(); mkdir(cache);
-        File stage=Files.createTempDirectory(cache.toPath(),".import-").toFile();
-        try {
-            String hash=unpack(source,stage);
-            JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
-            if(meta.getInt("version")!=1 || !meta.getString("agent").equals(owner==AgentSection.CLAUDE ? "claude" : "codex"))
-                throw new IOException("Pilih paket untuk "+owner.title+".");
-            String id=meta.getString("session");
-            if(!UUID.fromString(id).toString().equals(id)) throw new IOException("ID sesi tidak valid.");
-            String project=meta.getString("project").replaceAll("[^a-zA-Z0-9_-]","-");
-            if(project.length()>48) project=project.substring(0,48);
-            File projects=child(privateHome,"projects"); mkdir(projects);
-            File dest=child(projects,project+"-"+id.substring(0,8));
-            String relative=meta.optString("cwd",".");
-            File cwd=relative.equals(".") ? dest : child(dest,relative);
-            File log=new File(stage,"thread.jsonl"), prepared=new File(stage,"prepared.jsonl");
-            String date=rewriteLog(log,prepared,cwd,id,owner);
-            String logPath=owner==AgentSection.CLAUDE ? ".claude/projects/"+cwd.getPath().replaceAll("[^a-zA-Z0-9]","-")+"/"+id+".jsonl" :
-                ".codex/sessions/"+date.replace('-','/')+"/rollout-"+date+"T00-00-00-"+id+".jsonl";
-            File transcript=child(privateHome,logPath);
-            synchronized(SessionTransfer.class) {
-                File marker=new File(dest,".git/work-everywhere-transfer");
-                if(dest.exists()) {
-                    if(!marker.isFile() || !hash.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8)))
-                        throw new IOException("Folder tujuan sudah dipakai oleh transfer lain.");
-                } else {
-                    if(existingLog(privateHome,owner,id)) throw new IOException("Sesi ini sudah ada di perangkat.");
-                    File repo=new File(stage,"repo"); mkdir(repo);
-                    restoreRepo(meta,stage,repo);
-                    if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("Folder asal sesi tidak ada dalam repo hasil transfer.");
-                    Files.write(new File(repo,".git/work-everywhere-transfer").toPath(),hash.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
-                    Files.move(repo.toPath(),dest.toPath());
-                }
-                if(!transcript.exists()) {
-                    mkdir(transcript.getParentFile());
-                    Files.move(prepared.toPath(),transcript.toPath());
-                }
+        File transfers=child(cache,"work-everywhere-transfer-v1");
+        mkdir(transfers);
+        synchronized(RESTORE_LOCK) {
+            try(FileChannel channel=FileChannel.open(new File(transfers,"lock").toPath(),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
+                FileLock lock=channel.lock()) {
+                // Under the process-wide file lock, previous transaction directories belong to interrupted imports.
+                File[] interrupted=transfers.listFiles((dir,name) -> name.matches("txn-[0-9]+"));
+                if(interrupted==null) throw new IOException("Cache transfer tidak dapat dibuka.");
+                for(File abandoned:interrupted) discardStage(abandoned);
+                File stage=Files.createTempDirectory(transfers.toPath(),"txn-").toFile();
+                try { return restoreInStage(source,owner,privateHome,stage); }
+                finally { discardStage(stage); }
             }
-            return new Imported(cwd,transcript,id);
-        } finally {
-            // Only the unique scratch directory created by this operation, without following links.
-            Files.walkFileTree(stage.toPath(),new SimpleFileVisitor<Path>() {
+        }
+    }
+    private Imported restoreInStage(InputStream source,AgentSection owner,File privateHome,File stage) throws Exception {
+        String hash=unpack(source,stage);
+        JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(stage,"manifest.json").toPath()),StandardCharsets.UTF_8));
+        if(meta.getInt("version")!=1 || !meta.getString("agent").equals(owner==AgentSection.CLAUDE ? "claude" : "codex"))
+            throw new IOException("Pilih paket untuk "+owner.title+".");
+        String id=meta.getString("session");
+        if(!UUID.fromString(id).toString().equals(id)) throw new IOException("ID sesi tidak valid.");
+        String project=meta.getString("project").replaceAll("[^a-zA-Z0-9_-]","-");
+        if(project.length()>48) project=project.substring(0,48);
+        File projects=child(privateHome,"projects"); mkdir(projects);
+        File dest=child(projects,project+"-"+id.substring(0,8));
+        String relative=meta.optString("cwd",".");
+        File cwd=relative.equals(".") ? dest : child(dest,relative);
+        File log=new File(stage,"thread.jsonl"), prepared=new File(stage,"prepared.jsonl");
+        String date=rewriteLog(log,prepared,cwd,id,owner);
+        String logPath=owner==AgentSection.CLAUDE ? ".claude/projects/"+cwd.getPath().replaceAll("[^a-zA-Z0-9]","-")+"/"+id+".jsonl" :
+            ".codex/sessions/"+date.replace('-','/')+"/rollout-"+date+"T00-00-00-"+id+".jsonl";
+        File transcript=child(privateHome,logPath);
+        File marker=new File(dest,".git/work-everywhere-transfer");
+        if(dest.exists()) {
+            if(!marker.isFile() || !hash.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8)))
+                throw new IOException("Folder tujuan sudah dipakai oleh transfer lain.");
+        } else {
+            if(existingLog(privateHome,owner,id)) throw new IOException("Sesi ini sudah ada di perangkat.");
+            File repo=new File(stage,"repo"); mkdir(repo);
+            restoreRepo(meta,stage,repo);
+            if(!relative.equals(".") && !child(repo,relative).isDirectory()) throw new IOException("Folder asal sesi tidak ada dalam repo hasil transfer.");
+            Files.write(new File(repo,".git/work-everywhere-transfer").toPath(),hash.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
+            Files.move(repo.toPath(),dest.toPath());
+        }
+        if(!transcript.exists()) {
+            mkdir(transcript.getParentFile());
+            Files.move(prepared.toPath(),transcript.toPath());
+        }
+        return new Imported(cwd,transcript,id);
+    }
+    private static void discardStage(File stage) throws IOException {
+        // A generated transaction directory under the private transfer cache. Never follow links.
+        Files.walkFileTree(stage.toPath(),new SimpleFileVisitor<Path>() {
                 @Override public FileVisitResult visitFile(Path p,BasicFileAttributes a) throws IOException {
                     Files.delete(p); return FileVisitResult.CONTINUE;
                 }
@@ -118,8 +134,7 @@ final class SessionTransfer {
                     if(e!=null) throw e;
                     Files.delete(p); return FileVisitResult.CONTINUE;
                 }
-            });
-        }
+        });
     }
     private static boolean existingLog(File home,AgentSection agent,String id) throws IOException {
         String[] logs=agent==AgentSection.CLAUDE ? new String[]{".claude/projects"} : new String[]{".codex/sessions",".codex/archived_sessions"};
